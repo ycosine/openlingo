@@ -23,8 +23,10 @@ interface VideoSubtitlesSettingsType {
   youtubeBasicSegmentation: boolean;
   /** Offer live ElevenLabs transcription when YouTube has no caption track. */
   youtubeAsrFallbackEnabled: boolean;
-  /** ElevenLabs source language, or auto-detect when set to `auto`. */
+  /** Speech source language, or auto-detect when set to `auto`. */
   youtubeAsrLanguage: string;
+  /** Realtime speech-to-text backend used for live transcription. */
+  asrProvider: 'elevenlabs' | 'gemini' | 'doubao';
   /** LLM-driven re-segmentation (slower / costlier — opt-in). */
   youtubeAiSegmentation: boolean;
   /** Auto-translate live captions on Teams / Zoom / Meet. */
@@ -61,6 +63,7 @@ const VIDEO_SUBTITLES_DEFAULTS: VideoSubtitlesSettingsType = {
   youtubeBasicSegmentation: true,
   youtubeAsrFallbackEnabled: true,
   youtubeAsrLanguage: 'auto',
+  asrProvider: 'elevenlabs',
   youtubeAiSegmentation: false,
   meetingsAutoEnable: true,
   preferHumanCaptions: true,
@@ -110,6 +113,8 @@ const normalize = (value: TranslationSettingsType | null | undefined): Translati
     videoSubtitles: {
       ...VIDEO_SUBTITLES_DEFAULTS,
       ...partial,
+      asrProvider:
+        partial.asrProvider === 'gemini' || partial.asrProvider === 'doubao' ? partial.asrProvider : 'elevenlabs',
       subtitleStyle: normalizeSubtitleStyle(partial.subtitleStyle),
       subtitleFontScale: normalizeSubtitleFontScale(partial.subtitleFontScale),
     },

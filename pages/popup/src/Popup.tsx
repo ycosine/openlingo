@@ -1,6 +1,11 @@
 import '@src/Popup.css';
-import { useStorage, withErrorBoundary, withSuspense } from '@extension/shared';
-import { asrCredentialsStorage, providerCredentialsStorage, translationSettingsStorage } from '@extension/storage';
+import { ASR_PROVIDER_LABELS, sidePanelMediaKey, useStorage, withErrorBoundary, withSuspense } from '@extension/shared';
+import {
+  asrCredentialsStorage,
+  hasAsrCredentials,
+  providerCredentialsStorage,
+  translationSettingsStorage,
+} from '@extension/storage';
 import { getProviderPreset, PROVIDER_PRESETS } from '@extension/translation';
 import { ErrorDisplay, LoadingSpinner } from '@extension/ui';
 import { useEffect, useRef, useState } from 'react';
@@ -749,6 +754,14 @@ const Popup = () => {
   const [asrPreparing, setAsrPreparing] = useState(false);
   const [asrPrepared, setAsrPrepared] = useState(false);
   const [asrError, setAsrError] = useState('');
+  /** Any capturable tab (not only YouTube) can feed the side-panel transcript. */
+  const [liveTab, setLiveTab] = useState<{ id: number; title: string } | null>(null);
+  const [liveState, setLiveState] = useState<AsrSessionState | null>(null);
+  const [liveBusy, setLiveBusy] = useState(false);
+  const [liveError, setLiveError] = useState('');
+  const asrProvider = settings.videoSubtitles.asrProvider;
+  const asrProviderLabel = ASR_PROVIDER_LABELS[asrProvider];
+  const asrReady = hasAsrCredentials(asrProvider, asrCredentials);
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -787,12 +800,7 @@ const Popup = () => {
       await readState();
       timer = window.setInterval(() => void readState(), 700);
 
-      if (
-        context?.ok &&
-        !context.hasNativeCaptions &&
-        settings.videoSubtitles.youtubeAsrFallbackEnabled &&
-        asrCredentials.elevenlabsApiKey.trim()
-      ) {
+      if (context?.ok && !context.hasNativeCaptions && settings.videoSubtitles.youtubeAsrFallbackEnabled && asrReady) {
         setAsrPreparing(true);
         const prepared = (await chrome.runtime.sendMessage({
           type: 'OL_ASR_PREPARE',
@@ -815,10 +823,34 @@ const Popup = () => {
       if (timer) window.clearInterval(timer);
     };
   }, [
-    asrCredentials.elevenlabsApiKey,
+    asrReady,
+    asrProvider,
     settings.videoSubtitles.youtubeAsrFallbackEnabled,
     settings.videoSubtitles.youtubeAsrLanguage,
   ]);
+
+  useEffect(() => {
+    // Side-panel live transcript: Chromium only, any normal web page.
+    if (!chrome.tabCapture?.getMediaStreamId || !chrome.sidePanel) return undefined;
+    let cancelled = false;
+    let timer = 0;
+    void (async () => {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (cancelled || !tab?.id || !tab.url || !/^https?:/.test(tab.url)) return;
+      const tabId = tab.id;
+      setLiveTab({ id: tabId, title: tab.title ?? '' });
+      const readState = async () => {
+        const state = (await chrome.runtime.sendMessage({ type: 'OL_ASR_GET_STATE', tabId })) as AsrSessionState;
+        if (!cancelled) setLiveState(state);
+      };
+      await readState();
+      timer = window.setInterval(() => void readState(), 900);
+    })().catch(() => undefined);
+    return () => {
+      cancelled = true;
+      if (timer) window.clearInterval(timer);
+    };
+  }, []);
 
   useEffect(() => {
     if (!openMenu) return;
@@ -908,6 +940,56 @@ const Popup = () => {
     }
   };
 
+  const onStartLivePanel = async () => {
+    if (!liveTab) return;
+    const tabId = liveTab.id;
+    setLiveError('');
+    setLiveBusy(true);
+    // Must be called synchronously inside the click, before any await.
+    chrome.sidePanel.open({ tabId }).catch(() => undefined);
+    try {
+      const prepared = (await chrome.runtime.sendMessage({ type: 'OL_ASR_PREPARE', tabId })) as AsrPrepareResponse;
+      if (!prepared?.ok) throw new Error(prepared?.message ?? 'Unable to prepare live transcription');
+      const streamId = await new Promise<string>((resolve, reject) => {
+        chrome.tabCapture.getMediaStreamId({ targetTabId: tabId }, id => {
+          const error = chrome.runtime.lastError;
+          if (error || !id) reject(new Error(error?.message ?? 'Chrome did not provide an audio stream'));
+          else resolve(id);
+        });
+      });
+      const response = (await chrome.runtime.sendMessage({
+        type: 'OL_ASR_START',
+        tabId,
+        streamId,
+        display: 'sidepanel',
+        title: liveTab.title,
+        context: { videoId: sidePanelMediaKey(tabId), videoTimeMs: 0, playbackRate: 1 },
+      })) as AsrStartResponse;
+      if (!response?.ok) throw new Error(response?.message ?? 'Unable to start live transcription');
+      window.close();
+    } catch (err) {
+      setLiveError((err as Error).message);
+    } finally {
+      setLiveBusy(false);
+    }
+  };
+
+  const onOpenLivePanel = () => {
+    if (!liveTab) return;
+    chrome.sidePanel.open({ tabId: liveTab.id }).catch(() => undefined);
+    window.close();
+  };
+
+  const onStopLivePanel = async () => {
+    if (!liveTab) return;
+    await chrome.runtime.sendMessage({ type: 'OL_ASR_STOP', tabId: liveTab.id });
+    setLiveState({ tabId: liveTab.id, videoId: '', status: 'idle' });
+  };
+
+  const liveRunning = !!liveState && liveState.status !== 'idle' && liveState.status !== 'error';
+  const livePanelRunning = liveRunning && liveState?.display === 'sidepanel';
+  const liveOverlayRunning = liveRunning && liveState?.display !== 'sidepanel';
+
   const onStopAsr = async () => {
     if (!activeTabId) return;
     await chrome.runtime.sendMessage({ type: 'OL_ASR_STOP', tabId: activeTabId });
@@ -945,9 +1027,7 @@ const Popup = () => {
     openMenu === 'provider'
       ? menuPresets.length * 33 + 130
       : openMenu === 'lang'
-        ? activeTabId && youtubeContext
-          ? 540
-          : 420
+        ? 420 + (activeTabId && youtubeContext ? 120 : 0) + (liveTab ? 120 : 0)
         : undefined;
   const providerSummary = !status.isReady
     ? `${preset.name} · no key`
@@ -998,7 +1078,7 @@ const Popup = () => {
       </div>
 
       <div style={{ padding: '4px 16px 14px', flex: '1 0 auto' }}>
-        {activeTabId && youtubeContext && (
+        {activeTabId && youtubeContext && !livePanelRunning && (
           <div
             style={{
               marginBottom: 12,
@@ -1016,13 +1096,13 @@ const Popup = () => {
                     : asrState && asrState.status !== 'idle'
                       ? asrState.status === 'error'
                         ? asrState.error || 'Transcription error'
-                        : `ElevenLabs Scribe · ${asrState.status}`
+                        : `${asrProviderLabel} · ${asrState.status}`
                       : !settings.videoSubtitles.youtubeAsrFallbackEnabled
-                        ? 'Enable the ElevenLabs fallback in Video subtitle settings.'
-                        : !asrCredentials.elevenlabsApiKey.trim()
-                          ? 'Add an ElevenLabs API key in Options.'
+                        ? 'Enable live transcription in Video subtitle settings.'
+                        : !asrReady
+                          ? `Add ${asrProviderLabel} credentials in Options.`
                           : asrPreparing
-                            ? 'Preparing a private single-use token…'
+                            ? 'Preparing live transcription…'
                             : 'No caption track detected. Capture starts only after you click below.'}
                 </div>
               </div>
@@ -1036,7 +1116,7 @@ const Popup = () => {
                   <button type="button" onClick={() => void onStopAsr()} style={secondaryBtn(INK)}>
                     Stop live transcription
                   </button>
-                ) : asrCredentials.elevenlabsApiKey.trim() ? (
+                ) : asrReady ? (
                   <button
                     type="button"
                     disabled={!asrPrepared || asrPreparing || !youtubeContext.ok}
@@ -1052,6 +1132,57 @@ const Popup = () => {
               </div>
             )}
             {asrError && <div style={{ marginTop: 7, color: '#9A3838', fontSize: 11 }}>{asrError}</div>}
+          </div>
+        )}
+        {liveTab && !liveOverlayRunning && (
+          <div
+            style={{
+              marginBottom: 12,
+              padding: '11px 12px',
+              border: `0.5px solid ${CARD_BORDER}`,
+              borderRadius: 10,
+              background: '#FFFFFFAA',
+            }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
+              <div>
+                <div style={{ fontSize: 12.5, fontWeight: 600, color: INK }}>Live transcript in side panel</div>
+                <div style={{ marginTop: 3, fontSize: 11, lineHeight: 1.4, color: INK_SOFT }}>
+                  {livePanelRunning
+                    ? `${asrProviderLabel} · ${liveState?.status}`
+                    : asrReady
+                      ? 'Transcribes and translates this tab’s audio — meetings, videos, podcasts — as scrolling text.'
+                      : `Add ${asrProviderLabel} credentials in Options to use it.`}
+                </div>
+              </div>
+              {livePanelRunning && (
+                <span style={{ width: 7, height: 7, borderRadius: 99, background: '#2C7A5C', marginTop: 4 }} />
+              )}
+            </div>
+            <div style={{ marginTop: 9, display: 'flex', gap: 8 }}>
+              {livePanelRunning ? (
+                <>
+                  <button type="button" onClick={onOpenLivePanel} style={primaryBtn(ACCENT)}>
+                    Open side panel
+                  </button>
+                  <button type="button" onClick={() => void onStopLivePanel()} style={secondaryBtn(INK)}>
+                    Stop
+                  </button>
+                </>
+              ) : asrReady ? (
+                <button
+                  type="button"
+                  disabled={liveBusy}
+                  onClick={() => void onStartLivePanel()}
+                  style={primaryBtn(ACCENT, liveBusy)}>
+                  {liveBusy ? 'Starting…' : 'Start in side panel'}
+                </button>
+              ) : (
+                <button type="button" onClick={onOpenOptions} style={secondaryBtn(INK)}>
+                  Open Video subtitle settings
+                </button>
+              )}
+            </div>
+            {liveError && <div style={{ marginTop: 7, color: '#9A3838', fontSize: 11 }}>{liveError}</div>}
           </div>
         )}
         {popupState === 'noKey' ? (

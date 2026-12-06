@@ -36,6 +36,8 @@ export interface TranslationProvider {
   validate(cred: ProviderCredential): Promise<ValidateResult>;
   maxTextsPerRequest: number;
   softMaxCharsPerRequest: number;
+  /** Upper bound on parallel requests, for endpoints that throttle bursts. */
+  maxConcurrency?: number;
   /** True if the provider preserves HTML tags natively. Otherwise upstream strips tags before sending. */
   preservesHtml: boolean;
   /** Credential fields the provider needs — drives the Options UI form. */

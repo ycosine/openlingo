@@ -66,5 +66,14 @@
   },
   "cannotInjectHere": {
     "message": "이 페이지는 번역할 수 없습니다 (예: chrome:// 또는 확장 페이지)."
+  },
+  "menuTranslateSelection": {
+    "message": "선택 영역 번역"
+  },
+  "menuTranslatePage": {
+    "message": "이 페이지 번역 / 원문 보기"
+  },
+  "menuRemoveTranslations": {
+    "message": "번역 제거"
   }
 }

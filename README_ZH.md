@@ -12,8 +12,11 @@
 
 ## 它是什么
 
-- **网页一键双语对照。**点工具栏图标，每一段下面冒出译文，原文保留不动。
-- **YouTube 双语字幕。**打开 YouTube 的 CC 字幕后自动启用；如果视频没有字幕轨道，Chrome 116+ 可以选用你自己的 ElevenLabs API Key，通过 Scribe 实时转写音频。
+- **网页一键双语对照。**点工具栏图标，每一段下面冒出译文，原文保留不动。导航栏、菜单、按钮和成排的链接不会被翻译。
+- **只翻译选中的部分。**选中文字 → 右键 → **Translate selection**，只翻译选中的段落，页面其他地方不动。
+- **YouTube 双语字幕。**打开 YouTube 的 CC 字幕后自动启用；如果视频没有字幕轨道，Chrome 116+ 可以用你自己的语音识别 Key 实时转写音频。
+- **任意标签页的实时字幕，显示在侧边栏。**会议（Google Meet、Zoom、Teams）、任意网站的视频、播客：OpenLingo 监听标签页的声音，把说的话以滚动文字显示，译文紧跟在下面。没有字幕对轴的问题，结束后还能复制或保存全文。
+- **语音识别可切换。**ElevenLabs Scribe、Gemini Live、豆包（火山引擎），在设置里任选。
 - **翻译服务自选。**支持：
   - **Google (免费)** — 开箱即用，不需要 Key。
   - **DeepL** — 粘贴 `:fx`（免费版）或 Pro Key，质量更高。
@@ -36,6 +39,10 @@
 
 如果视频确实没有 YouTube 字幕轨道，打开工具栏弹窗并点击 **Start live transcription**。原文会先实时出现，译文随后显示在下一行。此兜底功能目前只支持 Chromium。
 
+## 侧边栏实时字幕
+
+在任何有声音的标签页上，点工具栏图标 → **Start in side panel**。浏览器侧边栏会打开并持续输出文字：原文随说随出，译文紧跟其下。你可以照常使用页面；静音约 25 秒后会自动暂停识别、有声音时自动恢复，服务端会话到期也会自动重连。可切换「原文+译文 / 只看译文 / 只看原文」、调整字号，并 **Copy** / **Save** 导出全文。仅支持 Chromium。
+
 ## 安装
 
 1. 从 Release 下载 `dist.zip`（或自己 build，见底部）并解压。
@@ -54,15 +61,17 @@ Firefox 用户：用 `dist-firefox.zip`，在 `about:debugging` 里加载临时�
    - **OpenAI 兼容**：填 Base URL（例如 `https://api.openai.com/v1`）、API Key、模型名。
 3. 选目标语言（默认中文）。
 4. （可选）进入 **Bilingual video subtitles** → 选字幕样式和字号（S / M / L / XL，叠加在 YouTube 自身字号之上）。
-5. （可选）遇到无字幕视频时，打开 **Live transcription fallback**，填入 ElevenLabs API Key，并选择自动识别或固定源语言。
+5. （可选）要用实时转写，进入 **Live transcription (speech recognition)**，选择语音识别服务——**ElevenLabs Scribe**、**Gemini Live**（Google AI Studio Key）或 **豆包 / 火山引擎**（API Key + Resource ID）——填入对应凭据，并选择自动识别或固定源语言。
 
-Key 和设置保存在 `chrome.storage.sync`，卸载重装、更新版本都不会丢失；如果浏览器已登录账号，会随浏览器的扩展数据一起在你的设备间同步，未登录则只保留在本机。翻译 Key 只会发送给对应的翻译服务；当弹窗检测到无字幕的 YouTube 视频时，ElevenLabs Key 会被用于换取一个短时效的转写 token；音频只有在你明确点击开始后才会被采集和发送。
+Key 和设置保存在 `chrome.storage.sync`，卸载重装、更新版本都不会丢失；如果浏览器已登录账号，会随浏览器的扩展数据一起在你的设备间同步，未登录则只保留在本机。翻译 Key 只会发送给对应的翻译服务；语音识别 Key 只会发送给你选择的识别服务；音频只有在你明确点击开始后才会被采集和发送。
 
 ## 使用
 
 - **翻译网页**：点工具栏图标 → **Translate this page**。再点一下变成 **Restore** 还原。
 - **YouTube 字幕**：打开 YouTube 自带的 CC 字幕，OpenLingo 几秒后开始翻译，译文会跟在原字幕下方一行。
 - **没有字幕的 YouTube 视频**：点工具栏图标 → **Start live transcription**。
+- **只翻译一部分**：选中文字 → 右键 → **Translate selection**；右键 → **Remove translations** 可撤销。
+- **会议或任意有声标签页**：点工具栏图标 → **Start in side panel**。
 
 ## 常见问题
 
@@ -76,7 +85,7 @@ YouTube 只有在你打开 CC 字幕后才会把字幕轨道 URL 发出来。点
 你这个月的额度用完了。换 Key、换 provider，或者等下个月。本地缓存里翻过的内容仍可继续显示。
 
 **会上传我的数据吗？**
-不做任何遥测。文本只发送给你配置的翻译服务。只有当你明确点击开始实时转写后，当前标签页的音频才会持续发送给 ElevenLabs；停止转写、离开视频或检测到原生字幕轨道后就会结束。
+不做任何遥测。文本只发送给你配置的翻译服务。只有当你明确点击开始实时转写后，当前标签页的音频才会持续发送给你选择的语音识别服务（ElevenLabs、Google 或火山引擎）；停止转写、关闭标签页，或（YouTube 字幕模式下）离开视频、检测到原生字幕轨道后就会结束。
 
 ## 自己构建
 

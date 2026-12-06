@@ -66,5 +66,14 @@
   },
   "cannotInjectHere": {
     "message": "Cannot translate this page (e.g. chrome:// or extension page)."
+  },
+  "menuTranslateSelection": {
+    "message": "Translate selection"
+  },
+  "menuTranslatePage": {
+    "message": "Translate this page / show original"
+  },
+  "menuRemoveTranslations": {
+    "message": "Remove translations"
   }
 }

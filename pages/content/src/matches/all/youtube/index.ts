@@ -19,6 +19,7 @@ import { sliceForLiveTranslation } from './live-text.js';
 import { createOverlay, updateOverlayStyle } from './overlay.js';
 import { createPlayerButton } from './player-button.js';
 import { startCueTranslation, startIncrementalCueTranslation } from './translate.js';
+import { ASR_PROVIDER_LABELS } from '@extension/shared';
 import { translationSettingsStorage } from '@extension/storage';
 import type { Cue } from './cues.js';
 import type { OverlayHandle } from './overlay.js';
@@ -87,6 +88,8 @@ interface ActiveAsrSession {
   liveTranslation: string;
   detectedLanguage?: string;
   error?: string;
+  /** Display name of the speech provider, for status text. */
+  providerLabel: string;
 }
 
 interface YouTubeSubtitlesGlobal {
@@ -316,6 +319,7 @@ const ensureAsrSession = (videoId: string): ActiveAsrSession | null => {
     lastPartialSentAt: 0,
     partialTranslateTimer: 0,
     liveTranslation: '',
+    providerLabel: 'speech recognition',
   };
   activeAsr = session;
   translateSession.onUpdate(() => {
@@ -361,6 +365,8 @@ const cueFromAsrEvent = (session: ActiveAsrSession, event: AsrCommittedEvent): C
 };
 
 const appendAsrCue = (event: AsrCommittedEvent): void => {
+  // Side-panel sessions (keyed `tab:<id>`) are not rendered on the video.
+  if (event.videoId !== currentVideoId()) return;
   const session = ensureAsrSession(event.videoId);
   if (!session || activeAsr !== session) return;
   const cue = cueFromAsrEvent(session, event);
@@ -555,6 +561,7 @@ const onRuntimeMessage = (
     const state = (msg as AsrStateMessage).state;
     const videoId = currentVideoId();
     if (!videoId || (state.videoId && state.videoId !== videoId)) return;
+    if (state.display === 'sidepanel') return;
     if (state.status === 'idle') {
       cancelActiveAsr();
       setButtonStatus(active ? statusForActive() : 'idle', { statusText: '', errorMessage: '' });
@@ -564,6 +571,7 @@ const onRuntimeMessage = (
     if (!session) return;
     session.status = state.status;
     session.error = state.error;
+    if (state.provider) session.providerLabel = ASR_PROVIDER_LABELS[state.provider];
     if (state.status === 'listening') session.autoReconnects = 0;
     const willAutoReconnect =
       state.status === 'error' &&
@@ -583,7 +591,7 @@ const onRuntimeMessage = (
             ? 'Reconnecting live transcription…'
             : state.status === 'capturing'
               ? 'Starting audio capture…'
-              : 'Listening with ElevenLabs',
+              : `Listening with ${session.providerLabel}`,
       errorMessage: willAutoReconnect ? '' : (state.error ?? ''),
     });
     return;
@@ -596,7 +604,7 @@ const onRuntimeMessage = (
     session.lastPartialText = partial.text;
     session.overlay.setPartialText(partial.text);
     sendPartialTranslation(session);
-    setButtonStatus('listening', { statusText: 'Listening with ElevenLabs', errorMessage: '' });
+    setButtonStatus('listening', { statusText: `Listening with ${session.providerLabel}`, errorMessage: '' });
     return;
   }
   if (type === 'YT_ASR_COMMITTED') {

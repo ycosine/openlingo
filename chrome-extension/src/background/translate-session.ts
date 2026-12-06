@@ -43,6 +43,8 @@ interface TranslateErrorMessage {
   sessionId: string;
   code: string;
   message: string;
+  /** Units of the failed request. Absent for session-wide failures. */
+  ids?: string[];
 }
 
 interface TranslateBackoffMessage {
@@ -182,6 +184,12 @@ class TranslateSession {
   private closed = false;
   private running = false;
   private wantPartials = false;
+  /** Ids queued or in flight — a client-side retry of one of these is a no-op
+   *  instead of a second provider request for the same text. */
+  private readonly pending = new Set<string>();
+  /** Epoch ms until which no request may start: a 429 on one request means
+   *  every parallel request would be throttled too. */
+  private rateLimitedUntil = 0;
 
   constructor(sessionId: string, sink: SessionSink) {
     this.sessionId = sessionId;
@@ -194,13 +202,18 @@ class TranslateSession {
       this.concurrency = Math.max(1, Math.min(MAX_CONCURRENCY, Math.floor(maxConcurrency)));
     }
     if (wantPartials) this.wantPartials = true;
-    this.queue.push(...units);
+    for (const unit of units) {
+      if (this.pending.has(unit.id)) continue;
+      this.pending.add(unit.id);
+      this.queue.push(unit);
+    }
     void this.start();
   }
 
   cancel(): void {
     this.closed = true;
     this.queue.length = 0;
+    this.pending.clear();
     this.controller.abort();
   }
 
@@ -211,6 +224,7 @@ class TranslateSession {
     const missing = missingCredentialFields(provider, cred);
     if (missing.length > 0) {
       this.queue.length = 0;
+      this.pending.clear();
       this.sink({
         type: 'TR_TRANSLATE_ERROR',
         sessionId: this.sessionId,
@@ -234,15 +248,18 @@ class TranslateSession {
 
       while (!this.closed && (this.queue.length > 0 || inFlight.size > 0)) {
         if (this.queue.length > 0 && inFlight.size < this.concurrency) {
+          await this.waitForRateWindow();
           const ctx = await this.resolveContext();
           if (!ctx || this.closed) break;
+          const limit = Math.min(this.concurrency, ctx.provider.maxConcurrency ?? this.concurrency);
 
           // Launch as many jobs as free slots allow (takeBatch is sync → no race).
-          while (!this.closed && this.queue.length > 0 && inFlight.size < this.concurrency) {
+          while (!this.closed && this.queue.length > 0 && inFlight.size < limit) {
             const batch = takeBatch(this.queue, ctx.provider);
             if (batch.length === 0) break;
             const job = this.processBatch(batch, ctx).finally(() => {
               inFlight.delete(job);
+              for (const unit of batch) this.pending.delete(unit.id);
             });
             inFlight.add(job);
           }
@@ -254,6 +271,15 @@ class TranslateSession {
     } finally {
       this.running = false;
       if (!this.closed && this.queue.length > 0) void this.start();
+    }
+  }
+
+  /** Resolve once the shared rate-limit pause (if any) is over. */
+  private async waitForRateWindow(): Promise<void> {
+    for (;;) {
+      const wait = this.rateLimitedUntil - Date.now();
+      if (wait <= 0 || this.closed) return;
+      await new Promise<void>(r => setTimeout(r, wait));
     }
   }
 
@@ -364,14 +390,19 @@ class TranslateSession {
         const isRate = code === 'RATE_LIMIT' || (err instanceof TranslationError && err.status === 429);
 
         if (isRate && rateAttempt < MAX_RATE_RETRIES) {
-          const wait = BACKOFF_MS[Math.min(rateAttempt, BACKOFF_MS.length - 1)];
+          // Jitter so parallel requests that were throttled together don't
+          // all come back in the same instant.
+          const wait = BACKOFF_MS[Math.min(rateAttempt, BACKOFF_MS.length - 1)] + Math.floor(Math.random() * 500);
           rateAttempt += 1;
+          this.rateLimitedUntil = Math.max(this.rateLimitedUntil, Date.now() + wait);
           this.sink({
             type: 'TR_TRANSLATE_BACKOFF',
             sessionId: this.sessionId,
             extendMs: BACKOFF_EXTEND_MS,
           });
-          await new Promise<void>(r => setTimeout(r, wait));
+          await this.waitForRateWindow();
+          // Requests that were paused together restart a little apart.
+          await new Promise<void>(r => setTimeout(r, Math.floor(Math.random() * 400)));
           continue;
         }
 
@@ -381,6 +412,7 @@ class TranslateSession {
           sessionId: this.sessionId,
           code,
           message,
+          ids: units.map(u => u.id),
         });
         return;
       }

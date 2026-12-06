@@ -83,33 +83,35 @@ const updateTranslationFont = (pageFont: PageTranslationFontType): void => {
   if (style) style.textContent = styleText(pageFont);
 };
 
-const isBlockLikeDisplay = (el: HTMLElement): boolean => {
+const displayOf = (el: Element | null): string => {
+  if (!el) return '';
   try {
-    const d = window.getComputedStyle(el).display;
-    return d === 'block' || d === 'list-item' || d === 'flex' || d === 'grid' || d.startsWith('table');
+    return window.getComputedStyle(el).display;
   } catch {
-    return true;
+    return '';
   }
 };
 
+const isFlexOrGrid = (display: string): boolean => display.includes('flex') || display.includes('grid');
+
 /**
  * Place the target node relative to the source.
- * Inline-into-button/link path is intentionally gone — units are paragraph blocks only;
- * APPEND_INSIDE_TAGS still get inner block children for list/table cells.
+ *
+ * Normally the translation is a block right after the source. That breaks
+ * when the source is an item of a flex/grid container — a new sibling becomes
+ * a new column/cell and shoves the layout sideways — and for list/table cells,
+ * so in those cases the translation goes inside the source instead.
  */
 const placeTargetNode = (sourceEl: HTMLElement, target: HTMLElement): void => {
-  if (isBlockLikeDisplay(sourceEl) && !APPEND_INSIDE_TAGS.has(sourceEl.tagName)) {
-    target.classList.add(BLOCK_CLASS);
-    sourceEl.insertAdjacentElement('afterend', target);
-    return;
-  }
+  target.classList.add(BLOCK_CLASS);
   if (APPEND_INSIDE_TAGS.has(sourceEl.tagName)) {
-    target.classList.add(BLOCK_CLASS);
     sourceEl.appendChild(target);
     return;
   }
-  // Rare non-block unit (e.g. flex item styled oddly): sibling block is safer than nesting.
-  target.classList.add(BLOCK_CLASS);
+  if (isFlexOrGrid(displayOf(sourceEl.parentElement)) && !isFlexOrGrid(displayOf(sourceEl))) {
+    sourceEl.appendChild(target);
+    return;
+  }
   sourceEl.insertAdjacentElement('afterend', target);
 };
 

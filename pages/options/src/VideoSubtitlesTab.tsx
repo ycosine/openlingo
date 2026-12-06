@@ -1,7 +1,13 @@
-import { useStorage } from '@extension/shared';
-import { asrCredentialsStorage, translationSettingsStorage } from '@extension/storage';
+import { ASR_PROVIDER_LABELS, useStorage } from '@extension/shared';
+import { asrCredentialsStorage, hasAsrCredentials, translationSettingsStorage } from '@extension/storage';
 import { useEffect, useState } from 'react';
-import type { SubtitleFontScaleType, SubtitleStyleType, VideoSubtitlesSettingsType } from '@extension/storage';
+import type { AsrProviderId } from '@extension/shared';
+import type {
+  AsrCredentialsType,
+  SubtitleFontScaleType,
+  SubtitleStyleType,
+  VideoSubtitlesSettingsType,
+} from '@extension/storage';
 import type { CSSProperties, ReactNode } from 'react';
 
 const ACCENT = '#0F4F4A';
@@ -9,9 +15,35 @@ const INK = '#15201F';
 const INK_SOFT = 'rgba(21,32,31,0.62)';
 const CARD_BORDER = 'rgba(15,79,74,0.10)';
 
-const SUPPORTED_SITES = ['YouTube'];
+const SUPPORTED_SITES = ['YouTube', 'Any tab with audio (side panel)'];
 /** Live transcription needs Chromium's tabCapture; Firefox ships without it. */
 const ASR_AVAILABLE = typeof chrome !== 'undefined' && !!chrome.tabCapture;
+
+const ASR_PROVIDER_IDS: AsrProviderId[] = ['elevenlabs', 'gemini', 'doubao'];
+
+const ASR_PROVIDER_HINTS: Record<AsrProviderId, string> = {
+  elevenlabs: 'Scribe v2 realtime. Word-level timing, automatic language detection.',
+  gemini: 'Gemini Live transcription model. Uses a Google AI Studio API key; sessions renew automatically.',
+  doubao: '火山引擎豆包流式语音识别大模型。Best for Mandarin / English and meetings in China.',
+};
+
+interface AsrFieldSpec {
+  key: keyof AsrCredentialsType;
+  label: string;
+  placeholder: string;
+  secret: boolean;
+}
+
+const ASR_PROVIDER_FIELDS: Record<AsrProviderId, AsrFieldSpec[]> = {
+  elevenlabs: [{ key: 'elevenlabsApiKey', label: 'API key', placeholder: 'sk_…', secret: true }],
+  gemini: [{ key: 'geminiApiKey', label: 'Google AI Studio API key', placeholder: 'AIza…', secret: true }],
+  doubao: [
+    { key: 'doubaoApiKey', label: 'API Key (new console)', placeholder: 'X-Api-Key', secret: true },
+    { key: 'doubaoAppId', label: 'APP ID (old console, instead of API Key)', placeholder: 'optional', secret: false },
+    { key: 'doubaoAccessToken', label: 'Access Token (old console)', placeholder: 'optional', secret: true },
+    { key: 'doubaoResourceId', label: 'Resource ID', placeholder: 'volc.seedasr.sauc.duration', secret: false },
+  ],
+};
 const ASR_LANGUAGES = [
   { value: 'auto', label: 'Auto detect' },
   { value: 'en', label: 'English' },
@@ -24,6 +56,17 @@ const ASR_LANGUAGES = [
   { value: 'pt', label: 'Portuguese' },
   { value: 'ru', label: 'Russian' },
 ];
+
+const asrSelectStyle: CSSProperties = {
+  minWidth: 128,
+  border: `0.5px solid ${CARD_BORDER}`,
+  borderRadius: 7,
+  padding: '6px 9px',
+  background: '#fff',
+  color: INK,
+  font: 'inherit',
+  fontSize: 11.5,
+};
 
 const cardStyle: CSSProperties = {
   background: '#FFFFFF',
@@ -274,16 +317,21 @@ const VideoSubtitlesTab = () => {
   const settings = useStorage(translationSettingsStorage);
   const asrCredentials = useStorage(asrCredentialsStorage);
   const v = settings.videoSubtitles;
-  const [asrKey, setAsrKey] = useState('');
+  const provider = v.asrProvider;
+  const [asrDraft, setAsrDraft] = useState<AsrCredentialsType>(asrCredentials);
   const [asrDirty, setAsrDirty] = useState(false);
   const [asrValidating, setAsrValidating] = useState(false);
   const [asrResult, setAsrResult] = useState<{ ok: boolean; message?: string } | null>(null);
 
   useEffect(() => {
-    setAsrKey(asrCredentials.elevenlabsApiKey);
+    setAsrDraft(asrCredentials);
     setAsrDirty(false);
     setAsrResult(null);
-  }, [asrCredentials.elevenlabsApiKey]);
+  }, [asrCredentials]);
+
+  useEffect(() => {
+    setAsrResult(null);
+  }, [provider]);
 
   const update = (patch: Partial<VideoSubtitlesSettingsType>) =>
     translationSettingsStorage.set(prev => ({
@@ -291,8 +339,17 @@ const VideoSubtitlesTab = () => {
       videoSubtitles: { ...prev.videoSubtitles, ...patch },
     }));
 
+  const editAsr = (field: keyof AsrCredentialsType, value: string) => {
+    setAsrDraft(prev => ({ ...prev, [field]: value }));
+    setAsrDirty(true);
+    setAsrResult(null);
+  };
+
+  const trimmedDraft = (): AsrCredentialsType =>
+    Object.fromEntries(Object.entries(asrDraft).map(([key, value]) => [key, value.trim()])) as AsrCredentialsType;
+
   const saveAsrKey = async () => {
-    await asrCredentialsStorage.set({ elevenlabsApiKey: asrKey.trim() });
+    await asrCredentialsStorage.set(trimmedDraft());
     setAsrDirty(false);
   };
 
@@ -302,13 +359,17 @@ const VideoSubtitlesTab = () => {
     try {
       const result = (await chrome.runtime.sendMessage({
         type: 'OL_ASR_VALIDATE',
-        apiKey: asrKey.trim(),
+        provider,
+        credentials: trimmedDraft(),
       })) as { ok: boolean; message?: string };
       setAsrResult(result);
     } finally {
       setAsrValidating(false);
     }
   };
+
+  const asrFields = ASR_PROVIDER_FIELDS[provider];
+  const asrComplete = hasAsrCredentials(provider, asrDraft);
 
   return (
     <>
@@ -352,10 +413,10 @@ const VideoSubtitlesTab = () => {
       </Card>
 
       {ASR_AVAILABLE && (
-        <Card title="Live transcription fallback">
+        <Card title="Live transcription (speech recognition)">
           <Row
-            title="Use ElevenLabs when captions are unavailable"
-            hint="Chrome 116+ only. Audio is captured only after you click Start live transcription in the extension popup."
+            title="Offer live transcription when captions are unavailable"
+            hint="Chrome 116+ only. Audio is captured only after you start it from the popup or the side panel. The side-panel transcript works on any tab with audio — meetings, videos, podcasts."
             control={
               <Toggle
                 value={v.youtubeAsrFallbackEnabled}
@@ -364,22 +425,29 @@ const VideoSubtitlesTab = () => {
             }
           />
           <Row
+            title="Speech recognition provider"
+            hint={ASR_PROVIDER_HINTS[provider]}
+            control={
+              <select
+                value={provider}
+                onChange={event => update({ asrProvider: event.target.value as AsrProviderId })}
+                style={asrSelectStyle}>
+                {ASR_PROVIDER_IDS.map(id => (
+                  <option key={id} value={id}>
+                    {ASR_PROVIDER_LABELS[id]}
+                  </option>
+                ))}
+              </select>
+            }
+          />
+          <Row
             title="Recognition language"
-            hint="Auto detection works for most videos; fixing the language can improve speed and accuracy."
+            hint="Auto detection works for most audio; fixing the language can improve speed and accuracy. Doubao detects Mandarin, English and Chinese dialects on its own and ignores this setting."
             control={
               <select
                 value={v.youtubeAsrLanguage}
                 onChange={event => update({ youtubeAsrLanguage: event.target.value })}
-                style={{
-                  minWidth: 128,
-                  border: `0.5px solid ${CARD_BORDER}`,
-                  borderRadius: 7,
-                  padding: '6px 9px',
-                  background: '#fff',
-                  color: INK,
-                  font: 'inherit',
-                  fontSize: 11.5,
-                }}>
+                style={asrSelectStyle}>
                 {ASR_LANGUAGES.map(language => (
                   <option key={language.value} value={language.value}>
                     {language.label}
@@ -389,36 +457,39 @@ const VideoSubtitlesTab = () => {
             }
           />
           <div style={{ padding: '12px 0 2px', borderTop: `0.5px solid rgba(15,79,74,0.07)` }}>
-            <div style={{ fontSize: 12.5, fontWeight: 500, color: INK }}>ElevenLabs API key</div>
-            <div style={{ fontSize: 11, color: 'rgba(21,32,31,0.55)', marginTop: 3, lineHeight: 1.45 }}>
-              Stored locally. OpenLingo exchanges it for a 15-minute single-use Scribe token before audio capture
-              starts.
+            <div style={{ fontSize: 12.5, fontWeight: 500, color: INK }}>
+              {ASR_PROVIDER_LABELS[provider]} credentials
             </div>
-            <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-              <input
-                type="password"
-                value={asrKey}
-                placeholder="sk_…"
-                onChange={event => {
-                  setAsrKey(event.target.value);
-                  setAsrDirty(true);
-                  setAsrResult(null);
-                }}
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  border: `0.5px solid ${CARD_BORDER}`,
-                  borderRadius: 8,
-                  padding: '8px 10px',
-                  background: '#fff',
-                  color: INK,
-                  fontFamily: '"Geist Mono", ui-monospace, monospace',
-                  fontSize: 11.5,
-                }}
-              />
+            <div style={{ fontSize: 11, color: 'rgba(21,32,31,0.55)', marginTop: 3, lineHeight: 1.45 }}>
+              Stored in your browser profile and sent only to the provider.
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
+              {asrFields.map(field => (
+                <label key={field.key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 11, color: 'rgba(21,32,31,0.62)' }}>{field.label}</span>
+                  <input
+                    type={field.secret ? 'password' : 'text'}
+                    value={asrDraft[field.key]}
+                    placeholder={field.placeholder}
+                    onChange={event => editAsr(field.key, event.target.value)}
+                    style={{
+                      minWidth: 0,
+                      border: `0.5px solid ${CARD_BORDER}`,
+                      borderRadius: 8,
+                      padding: '8px 10px',
+                      background: '#fff',
+                      color: INK,
+                      fontFamily: '"Geist Mono", ui-monospace, monospace',
+                      fontSize: 11.5,
+                    }}
+                  />
+                </label>
+              ))}
+            </div>
+            <div style={{ display: 'flex', gap: 8, marginTop: 10, justifyContent: 'flex-end' }}>
               <button
                 type="button"
-                disabled={!asrKey.trim() || asrValidating}
+                disabled={!asrComplete || asrValidating}
                 onClick={validateAsrKey}
                 style={{
                   border: `0.5px solid ${CARD_BORDER}`,
@@ -426,8 +497,8 @@ const VideoSubtitlesTab = () => {
                   padding: '7px 12px',
                   background: '#fff',
                   color: ACCENT,
-                  cursor: !asrKey.trim() || asrValidating ? 'default' : 'pointer',
-                  opacity: !asrKey.trim() || asrValidating ? 0.45 : 1,
+                  cursor: !asrComplete || asrValidating ? 'default' : 'pointer',
+                  opacity: !asrComplete || asrValidating ? 0.45 : 1,
                   font: 'inherit',
                   fontSize: 11.5,
                   fontWeight: 600,
@@ -464,7 +535,7 @@ const VideoSubtitlesTab = () => {
                   fontSize: 11.5,
                 }}>
                 {asrResult.ok
-                  ? 'Key works. ElevenLabs Scribe is ready.'
+                  ? asrResult.message || `Key works. ${ASR_PROVIDER_LABELS[provider]} is ready.`
                   : asrResult.message || 'Key validation failed.'}
               </div>
             )}

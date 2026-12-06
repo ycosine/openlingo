@@ -5,8 +5,11 @@
  */
 import {
   failsLinkDensityHeuristic,
+  isInsideExcludedRegion,
   isMeaningfulText,
   isSemanticallyExcluded,
+  isShortLabel,
+  ScanTask,
   scanRoot,
   serializeUnitHtml,
   shouldSkipAsTargetLanguage,
@@ -219,5 +222,151 @@ describe('scanRoot fixtures', () => {
     const { units } = scanRoot(document.body, { targetLang: 'ZH', nextUnitIndex: 0 });
     expect(units.every(u => u.el.id !== 'toolbar')).toBe(true);
     expect(units.some(u => (u.el.textContent ?? '').includes('real paragraph'))).toBe(true);
+  });
+});
+
+const scanTexts = (opts: Partial<Parameters<typeof scanRoot>[1]> = {}): string[] =>
+  scanRoot(document.body, { targetLang: 'ZH', nextUnitIndex: 0, ...opts }).units.map(
+    u => u.el.textContent?.replace(/\s+/g, ' ').trim() ?? '',
+  );
+
+describe('isShortLabel', () => {
+  it('separates UI labels from prose', () => {
+    expect(isShortLabel('Sign in')).toBe(true);
+    expect(isShortLabel('Terms of Service')).toBe(true);
+    expect(isShortLabel('产品中心')).toBe(true);
+    expect(isShortLabel('Done.')).toBe(false);
+    expect(isShortLabel('Researchers find a faster way to sort')).toBe(false);
+    expect(isShortLabel('研究人员发现了一种更快的排序方法')).toBe(false);
+  });
+});
+
+describe('navigation built without <nav>', () => {
+  it('skips div menus named by class, even when items are not links', () => {
+    mount(`
+      <div class="top-navbar">
+        <a href="/">Home</a><a href="/docs">Documentation</a><a href="/blog">Blog</a><a href="/pricing">Pricing</a>
+      </div>
+      <ul class="sidebar-menu">
+        <li><a href="/a">Getting started</a></li>
+        <li><a href="/b">Installing the command line tools on Linux</a></li>
+      </ul>
+      <div class="content has-sidebar">
+        <p>The actual documentation paragraph that must be translated for the reader.</p>
+      </div>
+    `);
+    const texts = scanTexts();
+    expect(texts).toEqual(['The actual documentation paragraph that must be translated for the reader.']);
+  });
+
+  it('skips clickable labels and link clusters, keeps headline links and headings', () => {
+    mount(`
+      <div id="tabs"><div onclick="go()">Overview</div><div role="menuitem">Release notes</div></div>
+      <div id="meta"><a href="/u">alice</a> | <a href="/t">3 hours ago</a> | <a href="/c">45 comments</a></div>
+      <ul>
+        <li><a href="/1">Researchers find a faster way to sort large arrays</a></li>
+        <li><a href="/2">Why the new compiler release matters for everyone</a></li>
+      </ul>
+      <h2><a href="#install">Installation</a></h2>
+      <a href="/card"><div id="card">Read the complete field report from our correspondents</div></a>
+      <a href="/more"><div id="more">Read more</div></a>
+    `);
+    const texts = scanTexts();
+    expect(texts).toContain('Researchers find a faster way to sort large arrays');
+    expect(texts).toContain('Why the new compiler release matters for everyone');
+    expect(texts).toContain('Installation');
+    expect(texts).toContain('Read the complete field report from our correspondents');
+    expect(texts.some(t => t.includes('Overview'))).toBe(false);
+    expect(texts.some(t => t.includes('Release notes'))).toBe(false);
+    expect(texts.some(t => t.includes('45 comments'))).toBe(false);
+    expect(texts).not.toContain('Read more');
+  });
+
+  it('treats a section-wrapped site header with navigation as chrome', () => {
+    mount(`
+      <section>
+        <header><div>Acme Cloud Platform for teams</div><nav><a href="/">Home</a></nav></header>
+        <div><header><h2>Why teams choose this product</h2></header>
+        <p>Body copy inside the section that should be translated as usual.</p></div>
+      </section>
+    `);
+    const texts = scanTexts();
+    expect(texts.some(t => t.includes('Acme Cloud'))).toBe(false);
+    expect(texts).toContain('Why teams choose this product');
+  });
+
+  it('never translates inside editors', () => {
+    mount(`
+      <div contenteditable=""><p>Text the user is typing into a rich text editor.</p></div>
+      <div contenteditable="true"><p>Another editor with some draft text inside.</p></div>
+    `);
+    expect(scanTexts()).toEqual([]);
+  });
+});
+
+describe('isInsideExcludedRegion', () => {
+  it('detects excluded ancestors for mid-tree scan roots', () => {
+    mount(`
+      <nav><div><ul id="dropdown"><li>Something long enough to translate here</li></ul></div></nav>
+      <div contenteditable="true"><p id="typed">A paragraph being typed by the user</p></div>
+      <main><div id="fresh"><p>Freshly loaded paragraph of real content.</p></div></main>
+    `);
+    const cache = new Map<Element, boolean>();
+    expect(isInsideExcludedRegion(document.getElementById('dropdown')!, cache)).toBe(true);
+    expect(isInsideExcludedRegion(document.getElementById('typed')!, cache)).toBe(true);
+    expect(isInsideExcludedRegion(document.getElementById('fresh')!, cache)).toBe(false);
+    expect(isInsideExcludedRegion(document.getElementById('dropdown')!, cache)).toBe(true);
+  });
+});
+
+describe('ScanTask', () => {
+  const paragraphs = (n: number): string =>
+    Array.from({ length: n }, (_, i) => `<div><p>Paragraph number ${i} with enough words to translate.</p></div>`).join(
+      '',
+    );
+
+  it('finds the same units in document order when run in slices', () => {
+    mount(paragraphs(120));
+    const whole = scanRoot(document.body, { nextUnitIndex: 0 }).units.map(u => u.el.textContent);
+    document.querySelectorAll('[data-immersive-source]').forEach(el => {
+      el.removeAttribute('data-immersive-source');
+      el.removeAttribute('data-immersive-source-id');
+    });
+
+    const task = new ScanTask([document.body], { nextUnitIndex: 0 });
+    const sliced: Array<string | null> = [];
+    let runs = 0;
+    while (!task.done) {
+      sliced.push(...task.run(0).map(u => u.el.textContent));
+      runs += 1;
+    }
+    expect(runs).toBeGreaterThan(1);
+    expect(sliced).toEqual(whole);
+    expect(task.found).toBe(120);
+    expect(document.querySelectorAll('[data-immersive-source-id]').length).toBe(120);
+  });
+
+  it('reports hidden subtrees instead of scanning them', () => {
+    mount(
+      `<div id="panel" hidden><p>Hidden panel text that appears later on.</p></div><p>Visible paragraph of text here.</p>`,
+    );
+    const hidden: Element[] = [];
+    const task = new ScanTask([document.body], { nextUnitIndex: 0, onHiddenSkip: el => hidden.push(el) });
+    expect(task.run()).toHaveLength(1);
+    expect(hidden.map(el => el.id)).toEqual(['panel']);
+  });
+
+  it('force + accept translate exactly what was pointed at, chrome included', () => {
+    mount(`
+      <nav><ul><li id="pick"><a href="/x">Pricing</a></li><li><a href="/y">Careers</a></li></ul></nav>
+    `);
+    const pick = document.getElementById('pick')!;
+    expect(scanTexts()).toEqual([]);
+    const task = new ScanTask([document.querySelector('nav')!], {
+      nextUnitIndex: 0,
+      force: true,
+      accept: el => el === pick,
+    });
+    expect(task.run().map(u => u.el.id)).toEqual(['pick']);
   });
 });
