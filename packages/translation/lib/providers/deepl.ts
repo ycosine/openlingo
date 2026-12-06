@@ -80,10 +80,15 @@ export const createDeepLProvider = (apiKey: string): TranslationProvider => ({
         headers: { Authorization: authHeader(key) },
       });
       if (res.ok) return { ok: true };
+      const detail = (await res.text().catch(() => '')).trim().slice(0, 300);
       if (res.status === 401 || res.status === 403) {
-        return { ok: false, message: 'Invalid API key' };
+        const plan = key.endsWith(':fx') ? 'Free' : 'Pro';
+        return {
+          ok: false,
+          message: `DeepL ${res.status}: key rejected by the ${plan} API (${baseFor(key)})${detail ? ` — ${detail}` : ''}`,
+        };
       }
-      return { ok: false, message: `HTTP ${res.status}` };
+      return { ok: false, message: `DeepL ${res.status}${detail ? `: ${detail}` : ''}` };
     } catch (err) {
       return { ok: false, message: (err as Error).message };
     }

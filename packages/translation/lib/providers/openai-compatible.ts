@@ -36,6 +36,19 @@ interface ChatProviderConfig {
  *  is left out for these models to stay on the safe side. */
 const isOpenAIReasoningModel = (model: string): boolean => /^(o\d|gpt-(5|6|7|8|9))/i.test(model);
 
+/** Pulls the human-readable reason out of an error body
+ *  (`{"error":{"message":…}}`, `{"message":…}`), else returns it trimmed. */
+const serverMessage = (detail: string): string => {
+  try {
+    const j = JSON.parse(detail) as { error?: { message?: string } | string; message?: string };
+    const m = typeof j.error === 'string' ? j.error : (j.error?.message ?? j.message);
+    if (m) return m;
+  } catch {
+    // not JSON
+  }
+  return detail.trim().slice(0, 300);
+};
+
 const langLabel = (code: string): string => {
   const c = code.toLowerCase();
   if (c.startsWith('zh')) return 'Simplified Chinese';
@@ -237,7 +250,11 @@ const callChat = async (
       // ignore
     }
     const code = res.status === 401 || res.status === 403 ? 'AUTH' : res.status === 429 ? 'RATE_LIMIT' : 'HTTP_ERROR';
-    throw new TranslationError(code, `${config.label} ${res.status}: ${detail || res.statusText}`, res.status);
+    const reason = serverMessage(detail) || res.statusText;
+    // Name the host: a key rejected by api.openai.com usually means it belongs
+    // to a gateway and Base URL was left at the default.
+    const host = baseUrl.replace(/^https?:\/\//, '').split('/')[0];
+    throw new TranslationError(code, `${config.label} ${res.status} (${host}): ${reason}`, res.status);
   }
 
   if (onDelta) return (await readStream(res, onDelta)).trim();
@@ -281,7 +298,8 @@ const createChatCompletionsProvider = (cred: ProviderCredential, config: ChatPro
       return result.length > 0 ? { ok: true } : { ok: false, message: 'Empty response' };
     } catch (err) {
       const e = err as { code?: string; message?: string };
-      if (e.code === 'AUTH') return { ok: false, message: 'Invalid API key' };
+      // Show the server's own reason: a 401/403 is not always a bad key
+      // (no access to the model, unverified org, wrong Base URL, no credit…).
       return { ok: false, message: e.message ?? 'Validation failed' };
     }
   },
