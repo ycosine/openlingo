@@ -16,13 +16,13 @@ import type { CSSProperties } from 'react';
 type PageStatus = 'idle' | 'translating' | 'translated' | 'unknown';
 type PopupState = 'noKey' | 'idle' | 'translating' | 'translated' | 'error';
 
-const ACCENT = '#0F4F4A';
-const BG = '#FBF7EE';
-const FOOTER_BG = '#F6F1E5';
-const INK = '#15201F';
-const INK_SOFT = 'rgba(21,32,31,0.62)';
-const INK_FAINT = 'rgba(21,32,31,0.42)';
-const CARD_BORDER = 'rgba(15,79,74,0.10)';
+const ACCENT = '#0F766E';
+const BG = '#FFFFFF';
+const FOOTER_BG = '#F6F7F9';
+const INK = '#111827';
+const INK_SOFT = '#4B5563';
+const INK_FAINT = '#6B7280';
+const CARD_BORDER = '#E5E7EB';
 const ACCENT_SOFT = `${ACCENT}14`;
 
 interface LangSpec {
@@ -275,7 +275,8 @@ const getProviderStatus = (
     const ready = !!cred.apiKey?.trim();
     return { isReady: ready, tier: preset.tier, detail: cred.model?.trim() || preset.defaults?.model || '' };
   }
-  const ready = !!(cred.apiKey?.trim() && cred.baseUrl?.trim() && cred.model?.trim());
+  // Custom endpoint: the key is optional (local servers take none).
+  const ready = !!(cred.baseUrl?.trim() && cred.model?.trim());
   return { isReady: ready, tier: 'Compatible', detail: cred.model?.trim() || 'custom' };
 };
 
@@ -362,9 +363,9 @@ const primaryBtn = (accent: string, disabled = false): CSSProperties => ({
 const secondaryBtn = (ink: string): CSSProperties => ({
   width: '100%',
   padding: '11px 14px',
-  background: 'rgba(21,32,31,0.06)',
+  background: 'rgba(17,24,39,0.06)',
   color: ink,
-  border: '0.5px solid rgba(21,32,31,0.08)',
+  border: '0.5px solid rgba(17,24,39,0.08)',
   borderRadius: 11,
   fontSize: 13.5,
   fontWeight: 500,
@@ -387,7 +388,7 @@ const LanguageMenu = ({ active, onPick }: { active: string; onPick: (code: strin
       right: 0,
       zIndex: 3,
       background: '#FFFFFF',
-      border: '0.5px solid rgba(15,79,74,0.14)',
+      border: '0.5px solid rgba(15,118,110,0.14)',
       borderRadius: 12,
       padding: 6,
       maxHeight: 240,
@@ -416,7 +417,7 @@ const LanguageMenu = ({ active, onPick }: { active: string; onPick: (code: strin
             transition: 'background 0.1s',
           }}
           onMouseEnter={e => {
-            if (!isActive) e.currentTarget.style.background = 'rgba(15,79,74,0.04)';
+            if (!isActive) e.currentTarget.style.background = 'rgba(15,118,110,0.04)';
           }}
           onMouseLeave={e => {
             if (!isActive) e.currentTarget.style.background = 'transparent';
@@ -459,10 +460,12 @@ const LanguageMenu = ({ active, onPick }: { active: string; onPick: (code: strin
 const ProviderMenu = ({
   presets,
   active,
+  customName,
   onPick,
 }: {
   presets: ProviderPreset[];
   active: ProviderId;
+  customName?: string;
   onPick: (id: ProviderId) => void;
 }) => (
   <div
@@ -473,7 +476,7 @@ const ProviderMenu = ({
       zIndex: 3,
       width: 220,
       background: '#FFFFFF',
-      border: '0.5px solid rgba(15,79,74,0.14)',
+      border: '0.5px solid rgba(15,118,110,0.14)',
       borderRadius: 12,
       padding: 6,
       animation: 'ol-popin 0.14s ease both',
@@ -511,7 +514,7 @@ const ProviderMenu = ({
             transition: 'background 0.1s',
           }}
           onMouseEnter={e => {
-            if (!isActive) e.currentTarget.style.background = 'rgba(15,79,74,0.04)';
+            if (!isActive) e.currentTarget.style.background = 'rgba(15,118,110,0.04)';
           }}
           onMouseLeave={e => {
             if (!isActive) e.currentTarget.style.background = 'transparent';
@@ -520,7 +523,9 @@ const ProviderMenu = ({
             <ProviderGlyph id={p.id} color={ACCENT} size={14} />
           </span>
           <span style={{ flex: 1, display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0 }}>
-            <span style={{ fontSize: 13, fontWeight: 500 }}>{p.name}</span>
+            <span style={{ fontSize: 13, fontWeight: 500 }}>
+              {(p.id === 'openai-compatible' && customName) || p.name}
+            </span>
             <span
               style={{
                 fontSize: 10.5,
@@ -1029,16 +1034,18 @@ const Popup = () => {
       : openMenu === 'lang'
         ? 420 + (activeTabId && youtubeContext ? 120 : 0) + (liveTab ? 120 : 0)
         : undefined;
+  const customName = providerId === 'openai-compatible' ? credsMap?.[providerId]?.name?.trim() : undefined;
+  const providerName = customName || preset.name;
   const providerSummary = !status.isReady
-    ? `${preset.name} · no key`
+    ? `${providerName} · no key`
     : providerId === 'openai-compatible' ||
         providerId === 'anthropic' ||
         providerId === 'deepseek' ||
         providerId === 'openai'
-      ? `${preset.name} · ${status.detail}`
+      ? `${providerName} · ${status.detail}`
       : providerId === 'deepl'
-        ? `${preset.name} · ${status.tier}`
-        : preset.name;
+        ? `${providerName} · ${status.tier}`
+        : providerName;
 
   return (
     <div
@@ -1186,7 +1193,7 @@ const Popup = () => {
           </div>
         )}
         {popupState === 'noKey' ? (
-          <BodyNoKey providerId={providerId} providerName={preset.name} onOpenOptions={onOpenOptions} />
+          <BodyNoKey providerId={providerId} providerName={providerName} onOpenOptions={onOpenOptions} />
         ) : (
           <BodyHasKey
             state={popupState}
@@ -1223,7 +1230,7 @@ const Popup = () => {
             gap: 7,
             padding: '4px 8px',
             borderRadius: 7,
-            background: openMenu === 'provider' ? 'rgba(15,79,74,0.06)' : 'transparent',
+            background: openMenu === 'provider' ? 'rgba(15,118,110,0.06)' : 'transparent',
             transition: 'background 0.12s',
             minWidth: 0,
             maxWidth: 230,
@@ -1244,7 +1251,14 @@ const Popup = () => {
           </span>
         </button>
 
-        {openMenu === 'provider' && <ProviderMenu presets={menuPresets} active={providerId} onPick={onPickProvider} />}
+        {openMenu === 'provider' && (
+          <ProviderMenu
+            presets={menuPresets}
+            active={providerId}
+            customName={credsMap?.['openai-compatible']?.name?.trim()}
+            onPick={onPickProvider}
+          />
+        )}
       </div>
     </div>
   );

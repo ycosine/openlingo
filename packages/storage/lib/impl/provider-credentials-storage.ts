@@ -4,6 +4,7 @@ import type { BaseStorageType } from '../base/index.js';
 type ProviderIdLike = 'google-free' | 'deepl' | 'anthropic' | 'deepseek' | 'openai' | 'openai-compatible';
 
 interface ProviderCredentialEntry {
+  name?: string;
   apiKey?: string;
   baseUrl?: string;
   model?: string;

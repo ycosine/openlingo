@@ -3,71 +3,52 @@ import { useStorage, withErrorBoundary, withSuspense } from '@extension/shared';
 import { providerCredentialsStorage, translationSettingsStorage } from '@extension/storage';
 import { DEFAULT_SYSTEM_PROMPT_TEMPLATE, getProviderPreset, PROVIDER_PRESETS } from '@extension/translation';
 import { ErrorDisplay, LoadingSpinner } from '@extension/ui';
+import HelpPopover from '@src/HelpPopover';
+import ProviderLogo from '@src/ProviderLogo';
+import Select from '@src/Select';
+import { ACCENT, ACCENT_SOFT, BORDER, DIVIDER, INK, INK_FAINT, INK_SOFT, INPUT_BORDER, PAGE_BG } from '@src/theme';
 import VideoSubtitlesTab from '@src/VideoSubtitlesTab';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PageTranslationFontType } from '@extension/storage';
 import type { ProviderCredential, ProviderId } from '@extension/translation';
+import type { HelpContent } from '@src/HelpPopover';
 import type { CSSProperties, ReactNode } from 'react';
 
-type TabId = 'general' | 'video';
+type TabId = 'translation' | 'video';
 
-const ACCENT = '#0F4F4A';
-const INK = '#15201F';
-const INK_SOFT = 'rgba(21,32,31,0.62)';
-const INK_FAINT = 'rgba(21,32,31,0.42)';
-const PAGE_BG = '#F4EFE3';
-const CARD_BORDER = 'rgba(15,79,74,0.10)';
+const MONO = '"Geist Mono", ui-monospace, monospace';
 
-interface LangSpec {
-  native: string;
-  english: string;
-}
-
-interface ModelPreset {
-  id: string;
-  name: string;
-  tier: 'Pro' | 'Max';
-  baseUrl: string;
-  model: string;
-}
-
-const MODEL_PRESETS: ModelPreset[] = [
-  {
-    id: 'deepseek-v4-flash',
-    name: 'DeepSeek-V4-Flash',
-    tier: 'Pro',
-    baseUrl: 'https://api.deepseek.com/v1',
-    model: 'deepseek-v4-flash',
+const KEY_HELP: Partial<Record<ProviderId, HelpContent>> = {
+  openai: {
+    title: 'Get an OpenAI API key',
+    steps: [
+      'Sign in to the OpenAI Platform and add billing credit.',
+      'Open API keys and click "Create new secret key".',
+      'Copy the key (it starts with sk-) and paste it here.',
+    ],
+    link: { href: 'https://platform.openai.com/api-keys', label: 'Open OpenAI API keys' },
   },
-  {
-    id: 'qwen-3.5-plus',
-    name: 'Qwen 3.5 Plus',
-    tier: 'Pro',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    model: 'qwen-plus',
+  deepseek: {
+    title: 'Get a DeepSeek API key',
+    steps: [
+      'Sign in to the DeepSeek Platform and top up your balance.',
+      'Open API keys and click "Create new API key".',
+      'Copy the key (it starts with sk-) and paste it here.',
+    ],
+    link: { href: 'https://platform.deepseek.com/api_keys', label: 'Open DeepSeek API keys' },
   },
-  {
-    id: 'gemini-3-flash',
-    name: 'Gemini 3 Flash',
-    tier: 'Pro',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    model: 'gemini-3.0-flash',
+  deepl: {
+    title: 'Get a DeepL API key',
+    steps: [
+      'Sign up for a DeepL API plan (API Free works).',
+      'Open your account → API Keys.',
+      'Copy the key and paste it here. Keys ending in :fx are Free plan keys.',
+    ],
+    link: { href: 'https://www.deepl.com/your-account/keys', label: 'Open DeepL API keys' },
   },
-  { id: 'gpt-5-mini', name: 'GPT-5 mini', tier: 'Pro', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5-mini' },
-  { id: 'glm-4.7', name: 'GLM-4.7', tier: 'Pro', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4.7' },
-  { id: 'gpt-5.4', name: 'GPT-5.4', tier: 'Max', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5.4' },
-  {
-    id: 'gemini-3.1-pro',
-    name: 'Gemini 3.1 Pro',
-    tier: 'Max',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    model: 'gemini-3.1-pro',
-  },
-  { id: 'kimi-k2.5', name: 'Kimi K2.5', tier: 'Max', baseUrl: 'https://api.moonshot.cn/v1', model: 'kimi-k2.5' },
-  { id: 'glm-5', name: 'GLM-5', tier: 'Max', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-5' },
-];
+};
 
-const LANGS: Record<string, LangSpec> = {
+const LANGS: Record<string, { native: string; english: string }> = {
   ZH: { native: '中文', english: 'Chinese' },
   'EN-US': { native: 'English', english: 'English (US)' },
   'EN-GB': { native: 'English', english: 'English (UK)' },
@@ -80,34 +61,21 @@ const LANGS: Record<string, LangSpec> = {
   RU: { native: 'Русский', english: 'Russian' },
 };
 
-const PAGE_FONT_OPTIONS: Array<{
-  id: PageTranslationFontType;
-  label: string;
-  detail: string;
-  fontFamily: string;
-}> = [
+const PAGE_FONT_OPTIONS: Array<{ id: PageTranslationFontType; label: string; fontFamily: string }> = [
   {
     id: 'lxgw-wenkai-lite',
     label: 'LXGW WenKai Lite',
-    detail: 'Default · 中文文楷',
     fontFamily: '"OpenLingo LXGW WenKai Lite", "Kaiti SC", KaiTi, serif',
   },
-  {
-    id: 'page',
-    label: 'Match webpage',
-    detail: 'Uses the surrounding text',
-    fontFamily: 'inherit',
-  },
+  { id: 'page', label: 'Match webpage', fontFamily: 'inherit' },
   {
     id: 'sans',
     label: 'System sans',
-    detail: 'Clean and compact',
     fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", sans-serif',
   },
   {
     id: 'serif',
     label: 'System serif',
-    detail: 'Book-like reading',
     fontFamily: 'Georgia, "Times New Roman", "Songti SC", SimSun, serif',
   },
 ];
@@ -125,36 +93,49 @@ const SpeechMark = ({ color = ACCENT, size = 22 }: { color?: string; size?: numb
   </svg>
 );
 
-const CheckIcon = ({ size = 12, color = 'currentColor' }: { size?: number; color?: string }) => (
+const Stroke = ({
+  size,
+  color,
+  width = 2,
+  children,
+}: {
+  size: number;
+  color: string;
+  width?: number;
+  children: ReactNode;
+}) => (
   <svg
     viewBox="0 0 24 24"
     width={size}
     height={size}
     fill="none"
     stroke={color}
-    strokeWidth="2.4"
+    strokeWidth={width}
     strokeLinecap="round"
     strokeLinejoin="round"
     aria-hidden="true">
-    <path d="M4 12 L10 18 L20 6" />
+    {children}
   </svg>
 );
 
-const AlertIcon = ({ size = 12, color = 'currentColor' }: { size?: number; color?: string }) => (
-  <svg
-    viewBox="0 0 24 24"
-    width={size}
-    height={size}
-    fill="none"
-    stroke={color}
-    strokeWidth="2.2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true">
-    <path d="M12 9 V13" />
+const CheckIcon = ({ size = 14, color = 'currentColor' }: { size?: number; color?: string }) => (
+  <Stroke size={size} color={color} width={2.4}>
+    <path d="M4 12 L10 18 L20 6" />
+  </Stroke>
+);
+
+const AlertIcon = ({ size = 14, color = 'currentColor' }: { size?: number; color?: string }) => (
+  <Stroke size={size} color={color} width={2.2}>
+    <path d="M12 8 V13" />
     <circle cx="12" cy="16.5" r="0.6" fill={color} stroke="none" />
-    <path d="M10.6 3.6 L2.8 17.4 a1.6 1.6 0 0 0 1.4 2.4 H19.8 a1.6 1.6 0 0 0 1.4-2.4 L13.4 3.6 a1.6 1.6 0 0 0-2.8 0z" />
-  </svg>
+    <circle cx="12" cy="12" r="9.5" />
+  </Stroke>
+);
+
+const ArrowIcon = ({ size = 18, color = 'currentColor' }: { size?: number; color?: string }) => (
+  <Stroke size={size} color={color}>
+    <path d="M5 12h14M13 6l6 6-6 6" />
+  </Stroke>
 );
 
 const Spinner = ({ size = 14, color = 'currentColor' }: { size?: number; color?: string }) => (
@@ -169,38 +150,14 @@ const Spinner = ({ size = 14, color = 'currentColor' }: { size?: number; color?:
   </svg>
 );
 
-const ChevronIcon = ({ size = 12, color = 'currentColor' }: { size?: number; color?: string }) => (
-  <svg
-    viewBox="0 0 24 24"
-    width={size}
-    height={size}
-    fill="none"
-    stroke={color}
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true">
-    <path d="M6 9 L12 15 L18 9" />
-  </svg>
-);
-
-const GithubIcon = ({ size = 13, color = 'currentColor' }: { size?: number; color?: string }) => (
+const GithubIcon = ({ size = 14, color = 'currentColor' }: { size?: number; color?: string }) => (
   <svg viewBox="0 0 24 24" width={size} height={size} fill={color} aria-hidden="true">
     <path d="M12 .5C5.6.5.5 5.6.5 12c0 5.1 3.3 9.4 7.9 10.9.6.1.8-.2.8-.6V20c-3.2.7-3.9-1.4-3.9-1.4-.5-1.3-1.3-1.7-1.3-1.7-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.4 1 .1-.8.4-1.3.8-1.6-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.3 1.2.9-.3 1.9-.4 3-.4s2.1.1 3 .4c2.3-1.5 3.3-1.2 3.3-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6 4.6-1.5 7.9-5.8 7.9-10.9C23.5 5.6 18.4.5 12 .5z" />
   </svg>
 );
 
-const EyeIcon = ({ open, size = 14, color = 'currentColor' }: { open: boolean; size?: number; color?: string }) => (
-  <svg
-    viewBox="0 0 24 24"
-    width={size}
-    height={size}
-    fill="none"
-    stroke={color}
-    strokeWidth="1.7"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true">
+const EyeIcon = ({ open, size = 16 }: { open: boolean; size?: number }) => (
+  <Stroke size={size} color="currentColor" width={1.7}>
     {open ? (
       <>
         <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12z" />
@@ -212,641 +169,303 @@ const EyeIcon = ({ open, size = 14, color = 'currentColor' }: { open: boolean; s
         <path d="M9.9 5.2 A11 11 0 0 1 23 12 c-.6 1.4-1.6 2.7-2.8 3.7 M6.2 6.6 A11 11 0 0 0 1 12 s4 8 11 8 c1.7 0 3.4-.4 4.8-1.1" />
       </>
     )}
-  </svg>
+  </Stroke>
 );
 
-const ProviderGlyph = ({ id, color = ACCENT, size = 15 }: { id: ProviderId; color?: string; size?: number }) => {
-  if (id === 'google-free') {
-    return (
-      <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">
-        <text x="2" y="13" fontSize="11" fontWeight="700" fill={color} fontFamily="Geist, system-ui, sans-serif">
-          A
-        </text>
-        <text
-          x="11"
-          y="21"
-          fontSize="11"
-          fontWeight="700"
-          fill={color}
-          fillOpacity="0.65"
-          fontFamily="Geist, system-ui, sans-serif">
-          文
-        </text>
-      </svg>
-    );
-  }
-  if (id === 'deepl') {
-    return (
-      <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">
-        <rect
-          x="2"
-          y="2"
-          width="20"
-          height="20"
-          rx="4.5"
-          fill={color}
-          fillOpacity="0.16"
-          stroke={color}
-          strokeWidth="1.4"
-        />
-        <path
-          d="M12 7 V16 M8 12.5 L12 16.5 L16 12.5"
-          fill="none"
-          stroke={color}
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
-    );
-  }
-  if (id === 'anthropic') {
-    return (
-      <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">
-        <path
-          d="M5 19 L12 5.5 L19 19 M8.2 13.5 h7.6"
-          fill="none"
-          stroke={color}
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
-    );
-  }
-  if (id === 'deepseek') {
-    return (
-      <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">
-        <path
-          d="M3 14.5 C6 8.5, 10 8.5, 12 12 S18 16.5, 21 11"
-          fill="none"
-          stroke={color}
-          strokeWidth="1.8"
-          strokeLinecap="round"
-        />
-        <circle cx="18.5" cy="6.5" r="1.7" fill={color} />
-      </svg>
-    );
-  }
-  if (id === 'openai-compatible') {
-    return (
-      <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">
-        <g fill="none" stroke={color} strokeWidth="1.6" strokeLinecap="round">
-          <path d="M3.5 8 H20.5 M3.5 16 H20.5" />
-        </g>
-        <circle cx="9" cy="8" r="2.4" fill={color} />
-        <circle cx="15" cy="16" r="2.4" fill={color} />
-      </svg>
-    );
-  }
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">
-      <g fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round">
-        <ellipse cx="12" cy="12" rx="8.5" ry="3.2" />
-        <ellipse cx="12" cy="12" rx="8.5" ry="3.2" transform="rotate(60 12 12)" />
-        <ellipse cx="12" cy="12" rx="8.5" ry="3.2" transform="rotate(120 12 12)" />
-      </g>
-    </svg>
-  );
+const TranslateIcon = ({ size = 16 }: { size?: number }) => (
+  <Stroke size={size} color="currentColor" width={1.8}>
+    <path d="M4 5h9M8.5 3v2M6 5c0 4 2.5 7 6 8.5M11 5c-.5 3.5-3 6.5-7 8.5" />
+    <path d="M13 21l4-9 4 9M14.5 18h5" />
+  </Stroke>
+);
+
+const VideoIcon = ({ size = 16 }: { size?: number }) => (
+  <Stroke size={size} color="currentColor" width={1.8}>
+    <rect x="3" y="5" width="18" height="14" rx="2.5" />
+    <path d="M7 14h4M13 14h4M7 11h10" />
+  </Stroke>
+);
+
+// ─── Form primitives ────────────────────────────────────────────────────────
+
+const inputBase: CSSProperties = {
+  width: '100%',
+  boxSizing: 'border-box',
+  height: 40,
+  padding: '0 12px',
+  background: '#FFFFFF',
+  border: `1px solid ${INPUT_BORDER}`,
+  borderRadius: 8,
+  fontFamily: 'inherit',
+  fontSize: 14,
+  color: INK,
 };
-
-// ─── Style helpers ──────────────────────────────────────────────────────────
-
-const optBtn = (accent: string, primary: boolean, disabled = false): CSSProperties => {
-  const base: CSSProperties = {
-    height: 38,
-    padding: '0 16px',
-    borderRadius: 9,
-    fontSize: 12.5,
-    fontWeight: 500,
-    letterSpacing: '-0.005em',
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    fontFamily: 'inherit',
-    cursor: disabled ? 'default' : 'pointer',
-    opacity: disabled ? 0.5 : 1,
-  };
-  return primary
-    ? {
-        ...base,
-        background: accent,
-        color: '#fff',
-        border: 0,
-      }
-    : {
-        ...base,
-        background: '#FBF9F2',
-        color: accent,
-        border: `0.5px solid ${accent}33`,
-      };
-};
-
-const mono = (color: string): CSSProperties => ({
-  fontFamily: '"Geist Mono", ui-monospace, monospace',
-  fontSize: '0.9em',
-  color,
-  background: 'rgba(15,79,74,0.06)',
-  padding: '1px 5px',
-  borderRadius: 4,
-});
-
-// ─── Small components ───────────────────────────────────────────────────────
 
 const Card = ({ title, children }: { title: string; children: ReactNode }) => (
-  <div
+  <section
     style={{
       background: '#FFFFFF',
-      borderRadius: 14,
-      border: `0.5px solid ${CARD_BORDER}`,
-      padding: '20px 22px',
-      marginBottom: 18,
+      border: `1px solid ${BORDER}`,
+      borderRadius: 12,
+      padding: 24,
     }}>
-    <div style={{ fontSize: 15, fontWeight: 600, letterSpacing: '-0.01em', marginBottom: 18 }}>{title}</div>
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>{children}</div>
-  </div>
+    <h2 style={{ margin: 0, fontSize: 17, fontWeight: 600, letterSpacing: '-0.01em' }}>{title}</h2>
+    <div style={{ marginTop: 18, display: 'flex', flexDirection: 'column', gap: 16 }}>{children}</div>
+  </section>
 );
 
 const Field = ({
   label,
+  help,
   right,
-  hint,
   children,
 }: {
   label: string;
+  help?: HelpContent;
   right?: ReactNode;
-  hint?: string;
   children: ReactNode;
 }) => (
-  <div>
-    <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 7 }}>
-      <label style={{ fontSize: 12, fontWeight: 500, color: INK, letterSpacing: '-0.005em' }}>{label}</label>
+  <label style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+    <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+      <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <span style={{ fontSize: 13, fontWeight: 500, color: INK }}>{label}</span>
+        {help && <HelpPopover content={help} />}
+      </span>
       {right}
-    </div>
+    </span>
     {children}
-    {hint && <div style={{ fontSize: 11, color: 'rgba(21,32,31,0.55)', marginTop: 6, lineHeight: 1.45 }}>{hint}</div>}
-  </div>
+  </label>
 );
 
-const KeyField = ({
+const TextInput = ({
+  value,
+  onChange,
+  placeholder,
+  monoFont,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+  monoFont?: boolean;
+}) => (
+  <input
+    type="text"
+    className="ol-input"
+    value={value}
+    onChange={e => onChange(e.target.value)}
+    placeholder={placeholder}
+    spellCheck={false}
+    autoCorrect="off"
+    autoCapitalize="off"
+    style={{ ...inputBase, ...(monoFont ? { fontFamily: MONO, fontSize: 13 } : null) }}
+  />
+);
+
+const SecretInput = ({
   value,
   onChange,
   placeholder,
 }: {
   value: string;
   onChange: (v: string) => void;
-  placeholder: string;
+  placeholder?: string;
 }) => {
   const [reveal, setReveal] = useState(false);
   return (
-    <div
-      style={{
-        flex: 1,
-        display: 'flex',
-        alignItems: 'center',
-        background: '#FBF9F2',
-        border: `0.5px solid ${CARD_BORDER}`,
-        borderRadius: 9,
-        height: 38,
-        transition: 'border-color 0.12s, background 0.12s',
-      }}
-      onFocusCapture={e => {
-        e.currentTarget.style.borderColor = `${ACCENT}66`;
-        e.currentTarget.style.background = '#FFFFFF';
-      }}
-      onBlurCapture={e => {
-        e.currentTarget.style.borderColor = CARD_BORDER;
-        e.currentTarget.style.background = '#FBF9F2';
-      }}>
+    <span style={{ position: 'relative', flex: '1 1 260px', minWidth: 0, display: 'block' }}>
       <input
         type={reveal ? 'text' : 'password'}
+        className="ol-input"
         value={value}
         onChange={e => onChange(e.target.value)}
         placeholder={placeholder}
         spellCheck={false}
         autoCorrect="off"
         autoCapitalize="off"
-        style={{
-          flex: 1,
-          background: 'transparent',
-          border: 0,
-          outline: 'none',
-          padding: '0 12px',
-          height: '100%',
-          fontFamily: '"Geist Mono", ui-monospace, monospace',
-          fontSize: 12.5,
-          color: INK,
-          letterSpacing: '0.01em',
-          minWidth: 0,
-        }}
+        autoComplete="off"
+        style={{ ...inputBase, fontFamily: MONO, fontSize: 13, paddingRight: 40 }}
       />
       <button
         type="button"
-        onClick={() => setReveal(r => !r)}
-        title={reveal ? 'Hide' : 'Show'}
+        onClick={e => {
+          e.preventDefault();
+          setReveal(r => !r);
+        }}
+        aria-label={reveal ? 'Hide key' : 'Show key'}
         style={{
-          background: 'transparent',
+          position: 'absolute',
+          right: 2,
+          top: 2,
+          width: 36,
+          height: 36,
           border: 0,
-          padding: '0 12px',
-          height: '100%',
-          color: 'rgba(21,32,31,0.5)',
+          background: 'transparent',
+          color: INK_FAINT,
           cursor: 'pointer',
           display: 'flex',
           alignItems: 'center',
+          justifyContent: 'center',
         }}>
-        <EyeIcon open={reveal} size={14} />
+        <EyeIcon open={reveal} />
       </button>
-    </div>
+    </span>
   );
 };
 
-const PlainInput = ({
-  value,
-  onChange,
-  placeholder,
-  monoFont,
-  disabled,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  placeholder: string;
-  monoFont?: boolean;
-  disabled?: boolean;
-}) => (
-  <input
-    type="text"
-    value={value}
-    onChange={e => onChange(e.target.value)}
-    placeholder={placeholder}
-    disabled={disabled}
-    spellCheck={false}
-    autoCorrect="off"
-    autoCapitalize="off"
-    style={{
-      width: '100%',
-      boxSizing: 'border-box',
-      background: disabled ? 'rgba(15,79,74,0.04)' : '#FBF9F2',
-      border: `0.5px solid ${CARD_BORDER}`,
-      borderRadius: 9,
-      height: 38,
-      padding: '0 12px',
-      fontFamily: monoFont ? '"Geist Mono", ui-monospace, monospace' : 'inherit',
-      fontSize: 12.5,
-      color: disabled ? INK_SOFT : INK,
-      letterSpacing: '0.01em',
-      outline: 'none',
-      cursor: disabled ? 'not-allowed' : 'text',
-      transition: 'border-color 0.12s, background 0.12s',
-    }}
-    onFocus={e => {
-      if (disabled) return;
-      e.target.style.borderColor = `${ACCENT}66`;
-      e.target.style.background = '#FFFFFF';
-    }}
-    onBlur={e => {
-      if (disabled) return;
-      e.target.style.borderColor = CARD_BORDER;
-      e.target.style.background = '#FBF9F2';
-    }}
-  />
-);
+const secondaryBtn = (disabled: boolean): CSSProperties => ({
+  height: 40,
+  padding: '0 16px',
+  borderRadius: 8,
+  border: `1px solid ${INPUT_BORDER}`,
+  background: '#FFFFFF',
+  color: INK,
+  fontFamily: 'inherit',
+  fontSize: 13.5,
+  fontWeight: 500,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 8,
+  cursor: disabled ? 'default' : 'pointer',
+  opacity: disabled ? 0.5 : 1,
+  flexShrink: 0,
+});
 
-const Textarea = ({
-  value,
-  onChange,
-  placeholder,
-  minHeight = 80,
-  monoFont,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  placeholder: string;
-  minHeight?: number;
-  monoFont?: boolean;
-}) => (
-  <textarea
-    value={value}
-    onChange={e => onChange(e.target.value)}
-    placeholder={placeholder}
-    spellCheck={false}
-    style={{
-      width: '100%',
-      boxSizing: 'border-box',
-      background: '#FBF9F2',
-      border: `0.5px solid ${CARD_BORDER}`,
-      borderRadius: 9,
-      padding: '10px 12px',
-      minHeight,
-      fontFamily: monoFont ? '"Geist Mono", ui-monospace, monospace' : 'inherit',
-      fontSize: 12.5,
-      color: INK,
-      lineHeight: 1.55,
-      outline: 'none',
-      resize: 'vertical',
-      transition: 'border-color 0.12s, background 0.12s',
-    }}
-    onFocus={e => {
-      e.target.style.borderColor = `${ACCENT}66`;
-      e.target.style.background = '#FFFFFF';
-    }}
-    onBlur={e => {
-      e.target.style.borderColor = CARD_BORDER;
-      e.target.style.background = '#FBF9F2';
-    }}
-  />
-);
-
-const ModelPresetSelect = ({
-  baseUrl,
-  model,
-  onPick,
-}: {
-  baseUrl: string;
-  model: string;
-  onPick: (p: ModelPreset) => void;
-}) => {
-  const matchId = MODEL_PRESETS.find(p => p.baseUrl === baseUrl.trim() && p.model === model.trim())?.id ?? '';
-  const proPresets = MODEL_PRESETS.filter(p => p.tier === 'Pro');
-  const maxPresets = MODEL_PRESETS.filter(p => p.tier === 'Max');
+const Notice = ({ tone, children }: { tone: 'ok' | 'error' | 'info'; children: ReactNode }) => {
+  const palette = {
+    ok: { bg: '#ECFDF5', fg: '#065F46', icon: <CheckIcon size={15} color="#059669" /> },
+    error: { bg: '#FEF2F2', fg: '#991B1B', icon: <AlertIcon size={15} color="#DC2626" /> },
+    info: { bg: '#F3F4F6', fg: INK_SOFT, icon: <AlertIcon size={15} color={INK_FAINT} /> },
+  }[tone];
   return (
-    <div style={{ position: 'relative' }}>
-      <select
-        value={matchId}
-        onChange={e => {
-          const found = MODEL_PRESETS.find(p => p.id === e.target.value);
-          if (found) onPick(found);
-        }}
-        style={{
-          width: '100%',
-          appearance: 'none',
-          WebkitAppearance: 'none',
-          background: '#FBF9F2',
-          border: `0.5px solid ${CARD_BORDER}`,
-          borderRadius: 9,
-          height: 38,
-          padding: '0 36px 0 12px',
-          fontFamily: '"Geist", system-ui, sans-serif',
-          fontSize: 13,
-          color: INK,
-          cursor: 'pointer',
-        }}>
-        <option value="" disabled>
-          {matchId ? '' : 'Custom — pick a preset to autofill'}
-        </option>
-        <optgroup label="Pro models">
-          {proPresets.map(p => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </optgroup>
-        <optgroup label="Max models">
-          {maxPresets.map(p => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </optgroup>
-      </select>
-      <div
-        style={{
-          position: 'absolute',
-          right: 12,
-          top: '50%',
-          transform: 'translateY(-50%)',
-          color: INK_FAINT,
-          pointerEvents: 'none',
-        }}>
-        <ChevronIcon size={11} />
-      </div>
+    <div
+      role={tone === 'error' ? 'alert' : 'status'}
+      style={{
+        display: 'flex',
+        gap: 8,
+        alignItems: 'flex-start',
+        padding: '10px 12px',
+        borderRadius: 8,
+        background: palette.bg,
+        color: palette.fg,
+        fontSize: 13,
+        lineHeight: 1.45,
+        animation: 'ol-fadeup 0.2s ease both',
+      }}>
+      <span style={{ flexShrink: 0, marginTop: 1, display: 'inline-flex' }}>{palette.icon}</span>
+      <div style={{ flex: 1, minWidth: 0 }}>{children}</div>
     </div>
   );
 };
 
-const LangSelect = ({
-  value,
-  onChange,
-  includeAuto,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  includeAuto?: boolean;
-}) => (
-  <div style={{ position: 'relative' }}>
-    <select
-      value={value}
-      onChange={e => onChange(e.target.value)}
-      style={{
-        width: '100%',
-        appearance: 'none',
-        WebkitAppearance: 'none',
-        background: '#FBF9F2',
-        border: `0.5px solid ${CARD_BORDER}`,
-        borderRadius: 9,
-        height: 38,
-        padding: '0 36px 0 12px',
-        fontFamily: '"Geist", system-ui, sans-serif',
-        fontSize: 13,
-        color: INK,
-        cursor: 'pointer',
-      }}>
-      {includeAuto && <option value="auto">Auto-detect</option>}
-      {Object.entries(LANGS).map(([k, l]) => (
-        <option key={k} value={k}>
-          {l.native} — {l.english}
-        </option>
-      ))}
-    </select>
-    <div
-      style={{
-        position: 'absolute',
-        right: 12,
-        top: '50%',
-        transform: 'translateY(-50%)',
-        color: INK_FAINT,
-        pointerEvents: 'none',
-      }}>
-      <ChevronIcon size={11} />
-    </div>
-  </div>
-);
+const choiceStyle = (active: boolean): CSSProperties => ({
+  textAlign: 'left',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  color: INK,
+  background: active ? ACCENT_SOFT : '#FFFFFF',
+  border: `1px solid ${active ? ACCENT : BORDER}`,
+  boxShadow: active ? `0 0 0 1px ${ACCENT}` : 'none',
+  borderRadius: 10,
+  transition: 'border-color 0.12s, background 0.12s',
+});
 
-const WebpageTranslationPreview = ({ font }: { font: PageTranslationFontType }) => (
-  <div
-    style={{
-      overflow: 'hidden',
-      border: `0.5px solid ${CARD_BORDER}`,
-      borderRadius: 11,
-      background: '#FCFAF5',
-    }}>
-    <div
-      style={{
-        padding: '9px 12px',
-        borderBottom: `0.5px solid ${CARD_BORDER}`,
-        fontSize: 10.5,
-        color: INK_FAINT,
-        fontFamily: '"Geist Mono", ui-monospace, monospace',
-      }}>
-      Webpage preview
-    </div>
-    <div
-      style={{
-        maxWidth: 510,
-        padding: '18px 22px 20px',
-        fontFamily: 'Georgia, "Times New Roman", serif',
-        color: '#27302F',
-      }}>
-      <div style={{ fontSize: 17, lineHeight: 1.35, fontWeight: 600 }}>
-        Small changes become visible when you keep going.
-      </div>
-      <div
-        style={{
-          marginTop: 5,
-          fontFamily: pageFontFamily(font),
-          fontSize: 15.5,
-          lineHeight: 1.65,
-          color: INK,
-          opacity: 0.9,
-        }}>
-        只要持续前行，微小的改变终会清晰可见。
-      </div>
-      <div style={{ marginTop: 12, fontSize: 12.5, lineHeight: 1.6, color: 'rgba(39,48,47,0.72)' }}>
-        A translation appears directly below each paragraph without replacing the original text.
-      </div>
-      <div
-        style={{
-          marginTop: 3,
-          fontFamily: pageFontFamily(font),
-          fontSize: 13,
-          lineHeight: 1.7,
-          color: INK,
-          opacity: 0.9,
-        }}>
-        译文会直接显示在每段原文下方，同时保留网页原有内容。
-      </div>
-    </div>
-  </div>
-);
+// ─── Sections ───────────────────────────────────────────────────────────────
 
-const PageFontPicker = ({
-  value,
-  onChange,
-}: {
-  value: PageTranslationFontType;
-  onChange: (font: PageTranslationFontType) => void;
-}) => (
-  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-    {PAGE_FONT_OPTIONS.map(option => {
-      const active = option.id === value;
-      return (
-        <button
-          key={option.id}
-          type="button"
-          aria-pressed={active}
-          onClick={() => onChange(option.id)}
-          style={{
-            minHeight: 58,
-            padding: '9px 11px',
-            textAlign: 'left',
-            borderRadius: 9,
-            border: `1px solid ${active ? `${ACCENT}88` : CARD_BORDER}`,
-            outline: active ? `2px solid ${ACCENT}18` : 'none',
-            outlineOffset: -1,
-            background: active ? `${ACCENT}0D` : '#FBF9F2',
-            color: INK,
-            cursor: 'pointer',
-          }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-            <span
-              style={{
-                width: 36,
-                flexShrink: 0,
-                fontFamily: option.fontFamily,
-                fontSize: 17,
-                lineHeight: 1,
-                color: active ? ACCENT : INK_SOFT,
-              }}>
-              译 Aa
-            </span>
-            <span style={{ minWidth: 0 }}>
-              <span style={{ display: 'block', fontFamily: 'inherit', fontSize: 12.5, fontWeight: 600 }}>
-                {option.label}
-              </span>
-              <span
-                style={{
-                  display: 'block',
-                  marginTop: 2,
-                  fontFamily: 'inherit',
-                  fontSize: 10.5,
-                  color: INK_FAINT,
-                }}>
-                {option.detail}
-              </span>
-            </span>
-          </div>
-        </button>
-      );
-    })}
-  </div>
-);
+type SaveState = 'idle' | 'saving' | 'saved';
 
-// ─── Main ───────────────────────────────────────────────────────────────────
+/** The credential as it is persisted: trimmed, empty fields dropped. */
+const toStored = (providerId: ProviderId, draft: ProviderCredential): ProviderCredential => {
+  const prompt = draft.systemPrompt?.trim();
+  return {
+    apiKey: draft.apiKey?.trim() || undefined,
+    baseUrl: draft.baseUrl?.trim() || undefined,
+    model: draft.model?.trim() || undefined,
+    systemPrompt: prompt && prompt !== DEFAULT_SYSTEM_PROMPT_TEMPLATE.trim() ? draft.systemPrompt : undefined,
+    name: providerId === 'openai-compatible' ? draft.name?.trim() || undefined : undefined,
+  };
+};
 
-const Options = () => {
+/** Chat-model providers start with the built-in prompt filled in, so it can
+ *  be edited in place. It is stored only once it differs from the default. */
+const withDefaultPrompt = (providerId: ProviderId, cred: ProviderCredential): ProviderCredential =>
+  providerId !== 'deepl' && !cred.systemPrompt?.trim()
+    ? { ...cred, systemPrompt: DEFAULT_SYSTEM_PROMPT_TEMPLATE }
+    : { ...cred };
+
+const CRED_KEYS = ['apiKey', 'baseUrl', 'model', 'systemPrompt', 'name'] as const;
+
+const sameCredential = (a: ProviderCredential, b: ProviderCredential): boolean =>
+  CRED_KEYS.every(k => (a[k] || undefined) === (b[k] || undefined));
+
+const EngineCard = ({ onSaveState }: { onSaveState: (s: SaveState) => void }) => {
   const settings = useStorage(translationSettingsStorage);
   const credsMap = useStorage(providerCredentialsStorage);
-
   const providerId = settings.provider;
   const preset = useMemo(() => getProviderPreset(providerId), [providerId]);
-
   const storedCred: ProviderCredential = useMemo(() => credsMap?.[providerId] ?? {}, [credsMap, providerId]);
 
   const [draft, setDraft] = useState<ProviderCredential>({});
-  const [dirty, setDirty] = useState(false);
   const [validating, setValidating] = useState(false);
   const [validateResult, setValidateResult] = useState<{ ok: boolean; message?: string } | null>(null);
-  const [saveState, setSaveState] = useState<'idle' | 'saved'>('idle');
-  const [tab, setTab] = useState<TabId>('general');
+  const dirtyRef = useRef(false);
+  const loadedFor = useRef<ProviderId | null>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
 
+  // Load stored credentials on provider switch, and when storage changes
+  // elsewhere. Skip the echo of our own auto-save (it matches the draft once
+  // trimmed) and never load over edits that have not been saved yet.
   useEffect(() => {
-    const merged: ProviderCredential = { ...(preset.defaults ?? {}), ...storedCred };
-    if (preset.credentialFields.includes('systemPrompt') && !merged.systemPrompt?.trim()) {
-      merged.systemPrompt = DEFAULT_SYSTEM_PROMPT_TEMPLATE;
+    if (loadedFor.current === providerId) {
+      if (dirtyRef.current) return;
+      if (sameCredential(toStored(providerId, draftRef.current), storedCred)) return;
     }
-    setDraft(merged);
-    setDirty(false);
+    loadedFor.current = providerId;
+    dirtyRef.current = false;
+    setDraft(withDefaultPrompt(providerId, storedCred));
     setValidateResult(null);
-    setSaveState('idle');
-  }, [providerId, storedCred, preset.defaults, preset.credentialFields]);
+  }, [providerId, storedCred]);
 
-  const updateDraft = (patch: Partial<ProviderCredential>) => {
+  // Auto-save shortly after the user stops typing.
+  useEffect(() => {
+    if (!dirtyRef.current) return;
+    onSaveState('saving');
+    const timer = setTimeout(async () => {
+      dirtyRef.current = false;
+      await providerCredentialsStorage.setFor(providerId, toStored(providerId, draft));
+      onSaveState('saved');
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [draft, providerId, onSaveState]);
+
+  const update = (patch: Partial<ProviderCredential>) => {
+    dirtyRef.current = true;
     setDraft(prev => ({ ...prev, ...patch }));
-    setDirty(true);
     setValidateResult(null);
-    setSaveState('idle');
   };
 
-  const onProviderChange = (id: ProviderId) => translationSettingsStorage.set(prev => ({ ...prev, provider: id }));
-
-  const onTargetChange = (v: string) => translationSettingsStorage.set(prev => ({ ...prev, targetLang: v }));
-
-  const onSourceChange = (v: string) => translationSettingsStorage.set(prev => ({ ...prev, sourceLang: v }));
-
-  const onPageFontChange = (font: PageTranslationFontType) =>
-    translationSettingsStorage.set(prev => ({ ...prev, pageTranslationFont: font }));
-
-  const save = async () => {
-    const trimmed: ProviderCredential = {
-      apiKey: draft.apiKey?.trim(),
-      baseUrl: draft.baseUrl?.trim(),
-      model: draft.model?.trim(),
-      systemPrompt: draft.systemPrompt?.trim() ? draft.systemPrompt : undefined,
-    };
-    await providerCredentialsStorage.setFor(providerId, trimmed);
-    setDirty(false);
-    setSaveState('saved');
-    setTimeout(() => setSaveState('idle'), 1400);
+  const onProviderChange = (id: ProviderId) => {
+    if (id === providerId) return;
+    void translationSettingsStorage.set(prev => ({ ...prev, provider: id }));
   };
+
+  const isCustom = providerId === 'openai-compatible';
+  const isDeepl = providerId === 'deepl';
+  const isOpenAI = providerId === 'openai';
+  const trimmedKey = draft.apiKey?.trim() ?? '';
+  const detectedTier = isDeepl && trimmedKey ? (trimmedKey.endsWith(':fx') ? 'Free' : 'Pro') : null;
+
+  const endpointLabel = (() => {
+    if (isDeepl) return trimmedKey.endsWith(':fx') ? 'api-free.deepl.com' : 'api.deepl.com';
+    if (!isCustom && !(isOpenAI && draft.baseUrl?.trim())) return preset.endpoint;
+    try {
+      return new URL(draft.baseUrl?.trim() ?? '').host;
+    } catch {
+      return draft.baseUrl?.trim() || 'custom endpoint';
+    }
+  })();
+
+  const canTest = isCustom ? !!(draft.baseUrl?.trim() && draft.model?.trim()) : !!trimmedKey;
 
   const test = async () => {
     setValidating(true);
@@ -856,507 +475,469 @@ const Options = () => {
         type: 'TR_VALIDATE_KEY',
         providerId,
         credential: {
-          apiKey: draft.apiKey?.trim(),
+          apiKey: trimmedKey,
           baseUrl: draft.baseUrl?.trim(),
           model: draft.model?.trim(),
           systemPrompt: draft.systemPrompt,
         },
       })) as { ok: boolean; message?: string };
       setValidateResult(res);
+    } catch (err) {
+      setValidateResult({ ok: false, message: (err as Error).message });
     } finally {
       setValidating(false);
     }
   };
 
-  const onOpenPopup = () => {
-    void chrome.action.openPopup?.().catch(() => undefined);
-  };
+  const keyPlaceholder = isDeepl
+    ? '00000000-0000-0000-0000-000000000000:fx'
+    : isCustom
+      ? 'Optional — leave empty for local servers'
+      : 'sk-…';
 
-  const fields = preset.credentialFields;
-  const requiresKey = fields.includes('apiKey');
-  const requiresBaseUrl = fields.includes('baseUrl');
-  const requiresModel = fields.includes('model');
-  const hasAdvanced = fields.includes('systemPrompt');
+  const promptField = (
+    <Field
+      label="System prompt"
+      right={
+        draft.systemPrompt?.trim() !== DEFAULT_SYSTEM_PROMPT_TEMPLATE.trim() ? (
+          <button
+            type="button"
+            onClick={e => {
+              e.preventDefault();
+              update({ systemPrompt: DEFAULT_SYSTEM_PROMPT_TEMPLATE });
+            }}
+            style={{
+              border: 0,
+              background: 'transparent',
+              padding: 0,
+              color: ACCENT,
+              fontSize: 12,
+              fontFamily: 'inherit',
+              cursor: 'pointer',
+            }}>
+            Reset to default
+          </button>
+        ) : null
+      }>
+      <textarea
+        className="ol-input"
+        value={draft.systemPrompt ?? ''}
+        onChange={e => update({ systemPrompt: e.target.value })}
+        placeholder={DEFAULT_SYSTEM_PROMPT_TEMPLATE}
+        spellCheck={false}
+        rows={isCustom ? 8 : 6}
+        style={{
+          ...inputBase,
+          height: 'auto',
+          padding: '10px 12px',
+          fontFamily: MONO,
+          fontSize: 12.5,
+          lineHeight: 1.55,
+          resize: 'vertical',
+        }}
+      />
+    </Field>
+  );
 
-  const trimmedKey = draft.apiKey?.trim() ?? '';
-  const detectedTier = providerId === 'deepl' && trimmedKey ? (trimmedKey.endsWith(':fx') ? 'Free' : 'Pro') : null;
+  return (
+    <Card title="Translation engine">
+      <div
+        role="radiogroup"
+        aria-label="Translation service"
+        style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 8 }}>
+        {PROVIDER_PRESETS.map(p => {
+          const active = p.id === providerId;
+          const name = (p.id === 'openai-compatible' && credsMap?.[p.id]?.name?.trim()) || p.name;
+          return (
+            <button
+              key={p.id}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              onClick={() => onProviderChange(p.id)}
+              style={{
+                ...choiceStyle(active),
+                padding: '0 14px',
+                height: 48,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+              }}>
+              <ProviderLogo id={p.id} />
+              <span
+                style={{
+                  fontSize: 14,
+                  fontWeight: 600,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}>
+                {name}
+              </span>
+            </button>
+          );
+        })}
+      </div>
 
-  const endpointLabel = (() => {
-    if (providerId === 'google-free') return 'translate.googleapis.com';
-    if (providerId === 'deepl') return trimmedKey.endsWith(':fx') ? 'api-free.deepl.com' : 'api.deepl.com';
-    const base = draft.baseUrl?.trim() || preset.defaults?.baseUrl || '';
-    try {
-      return new URL(base).host;
-    } catch {
-      return base || preset.endpoint;
-    }
-  })();
+      <div
+        style={{
+          borderTop: `1px solid ${DIVIDER}`,
+          paddingTop: 18,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 16,
+        }}>
+        {isOpenAI && (
+          <Field label="Base URL">
+            <TextInput
+              value={draft.baseUrl ?? ''}
+              onChange={v => update({ baseUrl: v })}
+              placeholder={preset.defaults?.baseUrl}
+              monoFont
+            />
+          </Field>
+        )}
 
-  const requiredFilled = fields
-    .filter(f => f !== 'systemPrompt')
-    .every(f => {
-      const v = draft[f];
-      return typeof v === 'string' && v.trim().length > 0;
-    });
+        {isCustom && (
+          <>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
+              <Field label="Name">
+                <TextInput value={draft.name ?? ''} onChange={v => update({ name: v })} placeholder="Custom" />
+              </Field>
+              <Field label="Model">
+                <TextInput
+                  value={draft.model ?? ''}
+                  onChange={v => update({ model: v })}
+                  placeholder="model id"
+                  monoFont
+                />
+              </Field>
+            </div>
+            <Field label="Base URL">
+              <TextInput
+                value={draft.baseUrl ?? ''}
+                onChange={v => update({ baseUrl: v })}
+                placeholder="https://…/v1"
+                monoFont
+              />
+            </Field>
+          </>
+        )}
+
+        <Field
+          label="API key"
+          help={KEY_HELP[providerId]}
+          right={
+            detectedTier && (
+              <span style={{ fontSize: 12, color: INK_FAINT }}>
+                Detected: <span style={{ color: INK, fontWeight: 500 }}>DeepL {detectedTier}</span>
+              </span>
+            )
+          }>
+          <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <SecretInput
+              value={draft.apiKey ?? ''}
+              onChange={v => update({ apiKey: v })}
+              placeholder={keyPlaceholder}
+            />
+            <button
+              type="button"
+              onClick={e => {
+                e.preventDefault();
+                void test();
+              }}
+              disabled={!canTest || validating}
+              style={secondaryBtn(!canTest || validating)}>
+              {validating && <Spinner size={13} color={ACCENT} />}
+              {validating ? 'Testing' : 'Test connection'}
+            </button>
+          </span>
+        </Field>
+
+        {validateResult &&
+          (validateResult.ok ? (
+            <Notice tone="ok">
+              <strong style={{ fontWeight: 600 }}>Connected.</strong> {endpointLabel}
+            </Notice>
+          ) : (
+            <Notice tone="error">
+              <strong style={{ fontWeight: 600 }}>Test failed.</strong>{' '}
+              {validateResult.message ?? `${preset.name} rejected the credentials.`}
+            </Notice>
+          ))}
+
+        {isCustom && promptField}
+
+        {!isCustom && !isDeepl && (
+          <details className="ol-details" style={{ border: `1px solid ${BORDER}`, borderRadius: 8 }}>
+            <summary
+              style={{ padding: '10px 12px', cursor: 'pointer', fontSize: 13, fontWeight: 500, color: INK_SOFT }}>
+              Advanced: model and prompt
+            </summary>
+            <div style={{ padding: '4px 12px 14px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <Field label="Model">
+                <TextInput
+                  value={draft.model ?? ''}
+                  onChange={v => update({ model: v })}
+                  placeholder={preset.defaults?.model}
+                  monoFont
+                />
+              </Field>
+              {promptField}
+            </div>
+          </details>
+        )}
+      </div>
+    </Card>
+  );
+};
+
+const LanguageCard = () => {
+  const settings = useStorage(translationSettingsStorage);
+  const set = (patch: { sourceLang?: string; targetLang?: string }) =>
+    translationSettingsStorage.set(prev => ({ ...prev, ...patch }));
+  const options = Object.entries(LANGS).map(([k, l]) => ({ value: k, label: l.native, hint: l.english }));
+  return (
+    <Card title="Languages">
+      <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ flex: '1 1 200px' }}>
+          <Field label="From">
+            <Select
+              ariaLabel="Translate from"
+              value={settings.sourceLang}
+              onChange={v => set({ sourceLang: v })}
+              options={[{ value: 'auto', label: 'Auto-detect' }, ...options]}
+            />
+          </Field>
+        </div>
+        <span style={{ height: 40, display: 'flex', alignItems: 'center', color: INK_FAINT }}>
+          <ArrowIcon />
+        </span>
+        <div style={{ flex: '1 1 200px' }}>
+          <Field label="To">
+            <Select
+              ariaLabel="Translate to"
+              value={settings.targetLang}
+              onChange={v => set({ targetLang: v })}
+              options={options}
+            />
+          </Field>
+        </div>
+      </div>
+    </Card>
+  );
+};
+
+const AppearanceCard = () => {
+  const settings = useStorage(translationSettingsStorage);
+  const font = settings.pageTranslationFont;
+  const onChange = (f: PageTranslationFontType) =>
+    translationSettingsStorage.set(prev => ({ ...prev, pageTranslationFont: f }));
+  return (
+    <Card title="Translated text">
+      <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+        <div
+          role="radiogroup"
+          aria-label="Translation font"
+          style={{ flex: '1 1 220px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {PAGE_FONT_OPTIONS.map(o => {
+            const active = o.id === font;
+            return (
+              <button
+                key={o.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                onClick={() => onChange(o.id)}
+                style={{
+                  ...choiceStyle(active),
+                  borderRadius: 8,
+                  padding: '10px 12px',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 8,
+                }}>
+                <span style={{ fontSize: 13.5, fontWeight: 500 }}>{o.label}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div
+          style={{
+            flex: '2 1 300px',
+            border: `1px solid ${BORDER}`,
+            borderRadius: 10,
+            padding: '16px 20px',
+            background: '#FAFAFB',
+          }}>
+          <div style={{ fontSize: 11.5, color: INK_FAINT, marginBottom: 10 }}>Preview</div>
+          <div
+            style={{ fontFamily: 'Georgia, "Times New Roman", serif', fontSize: 16, fontWeight: 600, lineHeight: 1.4 }}>
+            Small changes become visible when you keep going.
+          </div>
+          <div
+            style={{ marginTop: 6, fontFamily: pageFontFamily(font), fontSize: 15, lineHeight: 1.65, color: ACCENT }}>
+            只要持续前行，微小的改变终会清晰可见。
+          </div>
+          <div style={{ marginTop: 12, fontFamily: 'Georgia, serif', fontSize: 13, lineHeight: 1.6, color: INK_SOFT }}>
+            A translation appears below each paragraph without replacing the original.
+          </div>
+          <div style={{ marginTop: 3, fontFamily: pageFontFamily(font), fontSize: 13, lineHeight: 1.7, color: ACCENT }}>
+            译文会显示在每段原文下方，同时保留网页原有内容。
+          </div>
+        </div>
+      </div>
+    </Card>
+  );
+};
+
+// ─── Main ───────────────────────────────────────────────────────────────────
+
+const NAV: Array<{ id: TabId; label: string; icon: ReactNode }> = [
+  { id: 'translation', label: 'Page translation', icon: <TranslateIcon /> },
+  { id: 'video', label: 'Video translation', icon: <VideoIcon /> },
+];
+
+const Options = () => {
+  const [tab, setTab] = useState<TabId>('translation');
+  const [saveState, setSaveState] = useState<SaveState>('idle');
+
+  useEffect(() => {
+    if (saveState !== 'saved') return;
+    const t = setTimeout(() => setSaveState('idle'), 1800);
+    return () => clearTimeout(t);
+  }, [saveState]);
+
+  const statusLabel =
+    saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? 'Saved' : 'Changes save automatically';
 
   return (
     <div
       style={{
-        width: '100%',
         minHeight: '100vh',
         background: PAGE_BG,
-        fontFamily: '"Geist", -apple-system, BlinkMacSystemFont, system-ui, sans-serif',
+        fontFamily: '"Geist", -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif',
         color: INK,
-        fontFeatureSettings: '"ss01", "cv11"',
+        fontSize: 14,
       }}>
-      <div
+      <header
         style={{
           position: 'sticky',
           top: 0,
           zIndex: 5,
-          background: PAGE_BG,
-          borderBottom: `0.5px solid ${CARD_BORDER}`,
-          padding: '14px 32px',
+          background: '#FFFFFF',
+          borderBottom: `1px solid ${BORDER}`,
+          padding: '12px 28px',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 12,
         }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
-          <SpeechMark color={ACCENT} size={22} />
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
-            <span style={{ fontSize: 15, fontWeight: 600, letterSpacing: '-0.01em' }}>OpenLingo</span>
-            <span style={{ fontSize: 11, color: INK_FAINT, fontFamily: '"Geist Mono", ui-monospace, monospace' }}>
-              Options
-            </span>
-          </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <SpeechMark size={22} />
+          <span style={{ fontSize: 15, fontWeight: 600 }}>OpenLingo</span>
+          <span style={{ fontSize: 13, color: INK_FAINT }}>Settings</span>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 12, color: INK_SOFT }}>
+        <span
+          aria-live="polite"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '4px 10px',
+            borderRadius: 999,
+            fontSize: 12,
+            background: saveState === 'idle' ? '#F3F4F6' : '#ECFDF5',
+            color: saveState === 'idle' ? INK_FAINT : '#047857',
+          }}>
+          {saveState === 'saving' ? (
+            <Spinner size={11} color="#047857" />
+          ) : (
+            <span
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: 99,
+                background: saveState === 'idle' ? '#9CA3AF' : '#10B981',
+              }}
+            />
+          )}
+          {statusLabel}
+        </span>
+      </header>
+
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: 32,
+          maxWidth: 1040,
+          margin: '0 auto',
+          padding: '32px 28px 80px',
+          boxSizing: 'border-box',
+        }}>
+        <nav
+          aria-label="Settings sections"
+          style={{ flex: '1 1 180px', maxWidth: 220, display: 'flex', flexDirection: 'column', gap: 2 }}>
+          {NAV.map(item => {
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-current={active ? 'page' : undefined}
+                onClick={() => setTab(item.id)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  padding: '9px 12px',
+                  borderRadius: 8,
+                  border: `1px solid ${active ? BORDER : 'transparent'}`,
+                  background: active ? '#FFFFFF' : 'transparent',
+                  color: active ? INK : INK_SOFT,
+                  fontFamily: 'inherit',
+                  fontSize: 14,
+                  fontWeight: active ? 500 : 400,
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                }}>
+                <span style={{ display: 'inline-flex', color: active ? ACCENT : INK_FAINT }}>{item.icon}</span>
+                {item.label}
+              </button>
+            );
+          })}
           <a
             href="https://github.com/ycosine/openlingo"
             target="_blank"
             rel="noreferrer noopener"
             style={{
-              color: INK_SOFT,
-              textDecoration: 'none',
-              display: 'inline-flex',
-              gap: 5,
+              marginTop: 16,
+              display: 'flex',
               alignItems: 'center',
+              gap: 8,
+              padding: '9px 12px',
+              color: INK_FAINT,
+              fontSize: 13,
+              textDecoration: 'none',
             }}>
-            <GithubIcon size={13} />
-            github.com/ycosine/openlingo
+            <GithubIcon />
+            GitHub
           </a>
-          <button
-            onClick={onOpenPopup}
-            style={{ ...optBtn(ACCENT, true), height: 32, padding: '0 12px', fontSize: 12 }}>
-            <SpeechMark color="#fff" size={12} />
-            <span style={{ marginLeft: 6 }}>Open popup</span>
-          </button>
-        </div>
-      </div>
+        </nav>
 
-      <div style={{ maxWidth: 660, margin: '0 auto', padding: '40px 32px 80px' }}>
-        <div style={{ marginBottom: 22 }}>
-          <div style={{ fontSize: 24, fontWeight: 600, letterSpacing: '-0.02em' }}>Settings</div>
-        </div>
-
-        <div
-          style={{
-            display: 'flex',
-            gap: 4,
-            marginBottom: 22,
-            borderBottom: `0.5px solid ${CARD_BORDER}`,
-          }}>
-          {(
-            [
-              { id: 'general', label: 'General' },
-              { id: 'video', label: 'Video subtitles' },
-            ] as const
-          ).map(t => {
-            const active = tab === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTab(t.id)}
-                style={{
-                  position: 'relative',
-                  border: 0,
-                  background: 'transparent',
-                  padding: '10px 14px 12px',
-                  fontFamily: 'inherit',
-                  fontSize: 13,
-                  fontWeight: active ? 600 : 500,
-                  color: active ? INK : INK_SOFT,
-                  cursor: 'pointer',
-                  letterSpacing: '-0.005em',
-                }}>
-                {t.label}
-                <span
-                  style={{
-                    position: 'absolute',
-                    left: 8,
-                    right: 8,
-                    bottom: -1,
-                    height: 2,
-                    background: active ? ACCENT : 'transparent',
-                    borderRadius: 2,
-                    transition: 'background 0.15s',
-                  }}
-                />
-              </button>
-            );
-          })}
-        </div>
-
-        {tab === 'video' && <VideoSubtitlesTab />}
-
-        {tab === 'general' && (
-          <>
-            <Card title="Provider & API key">
-              <Field
-                label="Translation provider"
-                hint="Each provider needs its own credentials. Switching here changes which ones are used.">
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))',
-                    gap: 8,
-                  }}>
-                  {PROVIDER_PRESETS.map(p => {
-                    const active = p.id === providerId;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => onProviderChange(p.id)}
-                        style={{
-                          textAlign: 'left',
-                          cursor: 'pointer',
-                          fontFamily: 'inherit',
-                          padding: '10px 12px',
-                          height: 44,
-                          background: active ? `${ACCENT}0F` : '#FBF7EE',
-                          border: `1px solid ${active ? `${ACCENT}88` : 'rgba(15,79,74,0.10)'}`,
-                          borderRadius: 10,
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 9,
-                          transition: 'border-color 0.12s, background 0.12s',
-                          outline: active ? `2px solid ${ACCENT}22` : 'none',
-                          outlineOffset: '-1px',
-                        }}>
-                        <span style={{ color: ACCENT, display: 'inline-flex' }}>
-                          <ProviderGlyph id={p.id} color={ACCENT} size={15} />
-                        </span>
-                        <span style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'baseline', gap: 6 }}>
-                          <span style={{ fontSize: 12.5, fontWeight: 500 }}>{p.name}</span>
-                          <span
-                            style={{
-                              fontSize: 10,
-                              color: INK_FAINT,
-                              fontFamily: '"Geist Mono", ui-monospace, monospace',
-                            }}>
-                            {p.tier}
-                          </span>
-                        </span>
-                        <span
-                          style={{
-                            flexShrink: 0,
-                            width: 14,
-                            height: 14,
-                            borderRadius: 99,
-                            background: active ? ACCENT : 'transparent',
-                            border: active ? 'none' : '1.5px solid rgba(15,79,74,0.20)',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                          }}>
-                          {active && <CheckIcon size={9} color="#fff" />}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </Field>
-
-              {requiresKey && (
-                <Field
-                  label={`${preset.name} key`}
-                  right={
-                    detectedTier && (
-                      <span
-                        style={{
-                          fontSize: 11,
-                          color: INK_FAINT,
-                          fontFamily: '"Geist Mono", ui-monospace, monospace',
-                          letterSpacing: '0.04em',
-                        }}>
-                        Detected: <span style={{ color: INK }}>{detectedTier}</span>
-                      </span>
-                    )
-                  }>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <KeyField
-                      value={draft.apiKey ?? ''}
-                      onChange={v => updateDraft({ apiKey: v })}
-                      placeholder={providerId === 'deepl' ? '00000000-0000-0000-0000-000000000000:fx' : 'sk-…'}
-                    />
-                    <button
-                      type="button"
-                      onClick={test}
-                      disabled={!requiredFilled || validating}
-                      style={optBtn(ACCENT, false, !requiredFilled || validating)}>
-                      {validating ? (
-                        <>
-                          <Spinner size={12} color={ACCENT} />
-                          <span style={{ marginLeft: 7 }}>Testing</span>
-                        </>
-                      ) : (
-                        'Test'
-                      )}
-                    </button>
-                    <button type="button" onClick={save} disabled={!dirty} style={optBtn(ACCENT, true, !dirty)}>
-                      {saveState === 'saved' ? (
-                        <>
-                          <CheckIcon size={12} color="#fff" />
-                          <span style={{ marginLeft: 7 }}>Saved</span>
-                        </>
-                      ) : (
-                        'Save'
-                      )}
-                    </button>
-                  </div>
-
-                  {validateResult && (
-                    <div
-                      style={{
-                        marginTop: 10,
-                        display: 'flex',
-                        alignItems: 'flex-start',
-                        gap: 9,
-                        padding: '9px 11px',
-                        borderRadius: 9,
-                        background: validateResult.ok ? '#E8F2EA' : '#FBEAEA',
-                        border: validateResult.ok
-                          ? '0.5px solid rgba(44,122,92,0.25)'
-                          : '0.5px solid rgba(194,74,74,0.25)',
-                        fontSize: 12.5,
-                        lineHeight: 1.4,
-                        color: validateResult.ok ? '#1F5A41' : '#7A2828',
-                        animation: 'ol-fadeup 0.2s ease both',
-                      }}>
-                      {validateResult.ok ? (
-                        <>
-                          <span style={{ color: '#2C7A5C', flexShrink: 0, marginTop: 1 }}>
-                            <span
-                              style={{
-                                display: 'inline-flex',
-                                width: 15,
-                                height: 15,
-                                borderRadius: 99,
-                                background: '#2C7A5C',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                              }}>
-                              <CheckIcon size={9} color="#fff" />
-                            </span>
-                          </span>
-                          <div style={{ flex: 1 }}>
-                            <strong style={{ fontWeight: 600 }}>Key works.</strong> &nbsp;Endpoint:{' '}
-                            <code style={mono('#1F5A41')}>{endpointLabel}</code>
-                          </div>
-                        </>
-                      ) : (
-                        <>
-                          <span style={{ color: '#C24A4A', flexShrink: 0, marginTop: 1 }}>
-                            <AlertIcon size={13} color="#C24A4A" />
-                          </span>
-                          <div style={{ flex: 1 }}>
-                            <strong style={{ fontWeight: 600 }}>Test failed.</strong>{' '}
-                            <span style={mono('#C24A4A')}>AUTH</span>{' '}
-                            {validateResult.message ?? `${preset.name} rejected the credentials.`}
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  )}
-                </Field>
-              )}
-
-              {requiresBaseUrl && (
-                <Field
-                  label="Model preset"
-                  hint="Quick-fill Base URL + Model for popular providers. Anything OpenAI-compatible works here. Pick one and tweak below if you need.">
-                  <ModelPresetSelect
-                    baseUrl={draft.baseUrl ?? ''}
-                    model={draft.model ?? ''}
-                    onPick={p => updateDraft({ baseUrl: p.baseUrl, model: p.model })}
-                  />
-                </Field>
-              )}
-
-              {requiresBaseUrl && (
-                <Field
-                  label="Base URL"
-                  right={
-                    <span
-                      style={{
-                        fontSize: 11,
-                        color: INK_FAINT,
-                        fontFamily: '"Geist Mono", ui-monospace, monospace',
-                      }}>
-                      Default: {preset.defaults?.baseUrl ?? '—'}
-                    </span>
-                  }>
-                  <PlainInput
-                    value={draft.baseUrl ?? ''}
-                    onChange={v => updateDraft({ baseUrl: v })}
-                    placeholder={preset.defaults?.baseUrl ?? 'https://api.example.com/v1'}
-                    monoFont
-                  />
-                </Field>
-              )}
-
-              {providerId === 'deepl' && (
-                <Field
-                  label="Base URL"
-                  right={
-                    <span
-                      style={{
-                        fontSize: 11,
-                        color: INK_FAINT,
-                        fontFamily: '"Geist Mono", ui-monospace, monospace',
-                      }}>
-                      Auto · key-derived
-                    </span>
-                  }
-                  hint="DeepL's endpoint is derived from your API key — :fx keys hit the Free host, otherwise Pro.">
-                  <PlainInput
-                    value={
-                      trimmedKey
-                        ? trimmedKey.endsWith(':fx')
-                          ? 'https://api-free.deepl.com'
-                          : 'https://api.deepl.com'
-                        : ''
-                    }
-                    onChange={() => undefined}
-                    placeholder="https://api-free.deepl.com"
-                    monoFont
-                    disabled
-                  />
-                </Field>
-              )}
-
-              {requiresModel && (
-                <Field
-                  label="Model"
-                  right={
-                    <span
-                      style={{
-                        fontSize: 11,
-                        color: INK_FAINT,
-                        fontFamily: '"Geist Mono", ui-monospace, monospace',
-                      }}>
-                      Default: {preset.defaults?.model ?? '—'}
-                    </span>
-                  }>
-                  <PlainInput
-                    value={draft.model ?? ''}
-                    onChange={v => updateDraft({ model: v })}
-                    placeholder={preset.defaults?.model ?? 'gpt-4o-mini'}
-                    monoFont
-                  />
-                </Field>
-              )}
-
-              {hasAdvanced && (
-                <Field
-                  label="System prompt"
-                  right={
-                    <button
-                      type="button"
-                      onClick={() => updateDraft({ systemPrompt: DEFAULT_SYSTEM_PROMPT_TEMPLATE })}
-                      style={{
-                        background: 'transparent',
-                        border: 0,
-                        padding: 0,
-                        cursor: 'pointer',
-                        color: ACCENT,
-                        fontSize: 11,
-                        fontFamily: '"Geist Mono", ui-monospace, monospace',
-                        letterSpacing: '0.04em',
-                      }}>
-                      {draft.systemPrompt?.trim() ? 'Reset to default' : 'Insert default template'}
-                    </button>
-                  }
-                  hint="Placeholders: {{to}} → target language. Unknown placeholders are stripped. Leave empty to use the built-in template.">
-                  <Textarea
-                    value={draft.systemPrompt ?? ''}
-                    onChange={v => updateDraft({ systemPrompt: v })}
-                    placeholder={DEFAULT_SYSTEM_PROMPT_TEMPLATE}
-                    minHeight={220}
-                    monoFont
-                  />
-                </Field>
-              )}
-
-              {!requiresKey && !requiresBaseUrl && (
-                <div
-                  style={{
-                    marginTop: -4,
-                    padding: '9px 11px',
-                    borderRadius: 9,
-                    background: '#FBF9F2',
-                    border: `0.5px solid ${CARD_BORDER}`,
-                    fontSize: 12.5,
-                    color: INK_SOFT,
-                    display: 'flex',
-                    gap: 9,
-                    alignItems: 'flex-start',
-                  }}>
-                  <span
-                    style={{
-                      display: 'inline-flex',
-                      width: 15,
-                      height: 15,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      flexShrink: 0,
-                      marginTop: 1,
-                    }}>
-                    <CheckIcon size={12} color={ACCENT} />
-                  </span>
-                  <div style={{ flex: 1 }}>
-                    <strong style={{ fontWeight: 600, color: INK }}>No API key required.</strong> Uses the public{' '}
-                    <code style={mono(ACCENT)}>translate.googleapis.com</code> endpoint — unofficial, Google may
-                    rate-limit heavy use.
-                  </div>
-                </div>
-              )}
-            </Card>
-
-            <Card title="Translation">
-              <WebpageTranslationPreview font={settings.pageTranslationFont} />
-              <Field
-                label="Translation font"
-                hint="Applied only to translated text inserted into webpages. LXGW WenKai Lite is bundled with OpenLingo, so it works offline.">
-                <PageFontPicker value={settings.pageTranslationFont} onChange={onPageFontChange} />
-              </Field>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-                <Field label="Target language" hint="Where translations land.">
-                  <LangSelect value={settings.targetLang} onChange={onTargetChange} />
-                </Field>
-                <Field label="Source language" hint="Auto-detect handles almost every page well.">
-                  <LangSelect value={settings.sourceLang} onChange={onSourceChange} includeAuto />
-                </Field>
-              </div>
-            </Card>
-          </>
-        )}
-
-        <div style={{ fontSize: 11, color: INK_FAINT, textAlign: 'center', marginTop: 32 }}>
-          Settings sync live across all your tabs.
-        </div>
+        <main style={{ flex: '999 1 560px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 20 }}>
+          {tab === 'translation' && (
+            <>
+              <EngineCard onSaveState={setSaveState} />
+              <LanguageCard />
+              <AppearanceCard />
+            </>
+          )}
+          {tab === 'video' && <VideoSubtitlesTab />}
+        </main>
       </div>
     </div>
   );

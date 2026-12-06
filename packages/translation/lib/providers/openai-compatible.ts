@@ -17,11 +17,24 @@ interface ChatProviderConfig {
   label: string;
   /** When set, the credential's baseUrl is ignored. */
   fixedBaseUrl?: string;
+  /** Used when the credential does not specify a baseUrl (overridable). */
+  defaultBaseUrl?: string;
   /** Used when the credential does not specify a model. */
   defaultModel?: string;
   /** Fields the session-level credential check treats as required. */
   credentialFields: CredentialField[];
+  /** Provider-specific request fields for the chosen model (e.g. turning
+   *  reasoning off — translation wants the fastest, cheapest path). */
+  extraBody?: (model: string) => Record<string, unknown>;
+  /** Maps retired model ids a user may still have saved to their successor. */
+  retiredModels?: Record<string, string>;
 }
+
+/** OpenAI reasoning families (o-series, GPT-5+) reason at `medium` by default,
+ *  which is slow and costly for translation. Non-reasoning models (gpt-4o…)
+ *  reject `reasoning_effort`, so only send it where it applies; `temperature`
+ *  is left out for these models to stay on the safe side. */
+const isOpenAIReasoningModel = (model: string): boolean => /^(o\d|gpt-(5|6|7|8|9))/i.test(model);
 
 const langLabel = (code: string): string => {
   const c = code.toLowerCase();
@@ -182,8 +195,9 @@ const callChat = async (
   signal?: AbortSignal,
   onDelta?: (accumulated: string) => void,
 ): Promise<string> => {
-  const baseUrl = config.fixedBaseUrl ?? trimUrl(cred.baseUrl?.trim() ?? '');
-  const model = cred.model?.trim() || config.defaultModel || '';
+  const baseUrl = config.fixedBaseUrl ?? (trimUrl(cred.baseUrl?.trim() ?? '') || config.defaultBaseUrl || '');
+  const rawModel = cred.model?.trim() || config.defaultModel || '';
+  const model = config.retiredModels?.[rawModel] ?? rawModel;
   const apiKey = cred.apiKey?.trim() ?? '';
   if (!baseUrl) throw new TranslationError('NO_API_KEY', 'Base URL is not configured');
   if (!model) throw new TranslationError('NO_API_KEY', 'Model is not configured');
@@ -199,6 +213,7 @@ const callChat = async (
       body: JSON.stringify({
         model,
         temperature: 0,
+        ...config.extraBody?.(model),
         ...(onDelta ? { stream: true } : {}),
         messages: [
           { role: 'system', content: systemPrompt },
@@ -256,7 +271,7 @@ const createChatCompletionsProvider = (cred: ProviderCredential, config: ChatPro
   },
 
   async validate(c: ProviderCredential): Promise<ValidateResult> {
-    if (!config.fixedBaseUrl && !trimUrl(c.baseUrl?.trim() ?? '')) {
+    if (!config.fixedBaseUrl && !config.defaultBaseUrl && !trimUrl(c.baseUrl?.trim() ?? '')) {
       return { ok: false, message: 'Base URL is required' };
     }
     if (!config.defaultModel && !c.model?.trim()) return { ok: false, message: 'Model is required' };
@@ -276,16 +291,19 @@ export const createOpenAICompatibleProvider = (cred: ProviderCredential): Transl
   createChatCompletionsProvider(cred, {
     id: 'openai-compatible',
     label: 'OpenAI-compatible',
-    credentialFields: ['baseUrl', 'model', 'apiKey', 'systemPrompt'],
+    // API key is optional here: local servers (Ollama, LM Studio) take none.
+    credentialFields: ['baseUrl', 'model', 'systemPrompt'],
   });
 
 export const createOpenAIProvider = (cred: ProviderCredential): TranslationProvider =>
   createChatCompletionsProvider(cred, {
     id: 'openai',
     label: 'OpenAI',
-    fixedBaseUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-4o-mini',
+    // Overridable so proxies / gateways (Azure-style relays, OpenRouter…) work.
+    defaultBaseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-6-luna',
     credentialFields: ['apiKey'],
+    extraBody: model => (isOpenAIReasoningModel(model) ? { reasoning_effort: 'none', temperature: undefined } : {}),
   });
 
 export const createDeepSeekProvider = (cred: ProviderCredential): TranslationProvider =>
@@ -293,8 +311,11 @@ export const createDeepSeekProvider = (cred: ProviderCredential): TranslationPro
     id: 'deepseek',
     label: 'DeepSeek',
     fixedBaseUrl: 'https://api.deepseek.com',
-    defaultModel: 'deepseek-chat',
+    defaultModel: 'deepseek-flash',
     credentialFields: ['apiKey'],
+    // V4+ models think by default; the legacy `deepseek-chat` id was retired 2026-07-24.
+    extraBody: () => ({ thinking: { type: 'disabled' } }),
+    retiredModels: { 'deepseek-chat': 'deepseek-flash' },
   });
 
 export { DEFAULT_SYSTEM_PROMPT_TEMPLATE, expandTemplate };

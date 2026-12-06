@@ -76,7 +76,7 @@ const VIDEO_SUBTITLES_DEFAULTS: VideoSubtitlesSettingsType = {
 };
 
 const DEFAULTS: TranslationSettingsType = {
-  provider: 'google-free',
+  provider: 'deepl',
   targetLang: 'ZH',
   sourceLang: 'auto',
   displayStyle: 'block',
@@ -99,6 +99,14 @@ const normalizePageTranslationFont = (value: unknown): PageTranslationFontType =
     ? (value as PageTranslationFontType)
     : DEFAULT_PAGE_TRANSLATION_FONT;
 
+/** Providers removed from the UI; settings still pointing at them fall back. */
+const RETIRED_PROVIDERS: readonly ProviderIdType[] = ['google-free', 'anthropic'];
+
+const normalizeProvider = (value: unknown): ProviderIdType =>
+  typeof value === 'string' && !RETIRED_PROVIDERS.includes(value as ProviderIdType)
+    ? (value as ProviderIdType)
+    : DEFAULTS.provider;
+
 let lastNormalizedSource: TranslationSettingsType | null | undefined;
 let lastNormalizedValue: TranslationSettingsType = DEFAULTS;
 
@@ -112,6 +120,7 @@ const normalize = (value: TranslationSettingsType | null | undefined): Translati
       : {};
   const normalized: TranslationSettingsType = {
     ...value,
+    provider: normalizeProvider(value.provider),
     pageTranslationFont: normalizePageTranslationFont(value.pageTranslationFont),
     videoSubtitles: {
       ...VIDEO_SUBTITLES_DEFAULTS,
