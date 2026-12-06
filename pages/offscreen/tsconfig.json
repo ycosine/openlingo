@@ -6,5 +6,5 @@
       "@src/*": ["src/*"]
     }
   },
-  "include": ["src", "vite.config.mts", "../../node_modules/@types"]
+  "include": ["src", "vite.config.mts", "../../node_modules/@types", "vitest.config.ts"]
 }

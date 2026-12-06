@@ -12,8 +12,11 @@
 
 ## What it does
 
-- **One-click bilingual webpages.** Click the toolbar icon, every paragraph gets a translation line right below it; the original stays untouched.
-- **YouTube bilingual subtitles.** Auto-engages when you turn on YouTube's CC. If a video has no caption track, Chrome 116+ can optionally transcribe its audio live with ElevenLabs Scribe using your own API key.
+- **One-click bilingual webpages.** Click the toolbar icon, every paragraph gets a translation line right below it; the original stays untouched. Navigation bars, menus, buttons and link clusters are left alone.
+- **Translate just a selection.** Select text, right-click → **Translate selection**. Only those paragraphs are translated; the rest of the page is untouched.
+- **YouTube bilingual subtitles.** Auto-engages when you turn on YouTube's CC. If a video has no caption track, Chrome 116+ can transcribe its audio live with your own speech-recognition key.
+- **Live transcript for any tab, in the side panel.** Meetings (Google Meet, Zoom, Teams), videos on any site, podcasts: OpenLingo listens to the tab's audio and shows what is said as scrolling text with the translation underneath. No subtitle timing to go wrong; copy or save the transcript afterwards.
+- **Switchable speech recognition.** ElevenLabs Scribe, Gemini Live or 豆包 (Volcengine) — pick one in Options.
 - **Bring your own translator.** Pick from:
   - **Google (free)** — works out of the box, no key needed.
   - **DeepL** — paste your `:fx` (Free) or Pro key for higher quality.
@@ -36,6 +39,10 @@ If CC is off, the menu shows a one-click "Turn on CC" prompt that flips YouTube'
 
 When no YouTube caption track is available, open the toolbar popup and click **Start live transcription**. The original transcript appears immediately, with the translation underneath as it arrives. This fallback is currently Chromium-only.
 
+## Live transcript in the side panel
+
+On any tab that plays audio, click the toolbar icon → **Start in side panel**. The browser side panel opens and fills with the transcript: the original line as it is spoken, the translation right under it. It keeps listening while you use the tab, pauses the recognition stream after ~25 s of silence and resumes when sound returns, and reconnects by itself when a provider session expires. Choose original + translation, translation only or original only, change the text size, and **Copy** / **Save** the transcript. Chromium-only.
+
 ## Install
 
 1. Grab `dist.zip` from a release (or build it yourself — see below) and unzip.
@@ -54,15 +61,17 @@ Firefox: use `dist-firefox.zip`, then **Load Temporary Add-on** at `about:debugg
    - OpenAI-compatible: paste a base URL (e.g. `https://api.openai.com/v1`), API key, and model name.
 3. Choose your target language (default: Chinese).
 4. (Optional) In **Bilingual video subtitles**, pick a subtitle style and font size — S / M / L / XL on top of YouTube's own scaling.
-5. (Optional) For videos without captions, enable **Live transcription fallback**, add an ElevenLabs API key, and choose automatic or fixed source-language detection.
+5. (Optional) For live transcription, open **Live transcription (speech recognition)**, pick a provider — **ElevenLabs Scribe**, **Gemini Live** (Google AI Studio key) or **豆包 / Volcengine** (API Key + resource id) — add its credentials, and choose automatic or fixed source-language detection.
 
-Keys and settings live in `chrome.storage.sync`, so they survive reinstalls and updates. If you're signed into your browser, the browser syncs them across your devices along with your other extension data; otherwise they stay on this machine. Translation keys are sent only to their configured translation provider. The ElevenLabs key is exchanged for a short-lived transcription token when the popup detects a captionless YouTube video; audio is only captured and sent after you explicitly click Start.
+Keys and settings live in `chrome.storage.sync`, so they survive reinstalls and updates. If you're signed into your browser, the browser syncs them across your devices along with your other extension data; otherwise they stay on this machine. Translation keys are sent only to their configured translation provider. Speech-recognition keys are sent only to the provider you selected; audio is only captured and sent after you explicitly click Start.
 
 ## Use it
 
 - **A webpage**: click the toolbar icon → **Translate this page**. Click again to **Restore**.
 - **A YouTube video**: turn on YouTube's CC. OpenLingo's button lights up and bilingual subtitles appear in a few seconds.
 - **A YouTube video without captions**: click the toolbar icon → **Start live transcription**.
+- **Part of a page**: select text → right-click → **Translate selection**. Right-click → **Remove translations** to undo.
+- **A meeting or any audio tab**: click the toolbar icon → **Start in side panel**.
 
 ## FAQ
 
@@ -76,7 +85,7 @@ YouTube only emits the caption track URL after CC is enabled in the player. Use 
 You're out of monthly characters. Rotate to another key, switch provider, or wait for the next reset. Cached translations keep displaying.
 
 **Does it phone home?**
-No telemetry. Text is sent only to the translation provider you've configured. If you explicitly start live transcription, the current tab's audio is streamed to ElevenLabs until you stop it, leave the video, or a native caption track becomes available.
+No telemetry. Text is sent only to the translation provider you've configured. If you explicitly start live transcription, the current tab's audio is streamed to the speech-recognition provider you chose (ElevenLabs, Google or Volcengine) until you stop it, close the tab, or — for YouTube subtitles — leave the video or a native caption track becomes available.
 
 ## Build it yourself
 

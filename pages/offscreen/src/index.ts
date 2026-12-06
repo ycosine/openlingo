@@ -1,12 +1,17 @@
-import type { AsrPlaybackContext, AsrWord } from '@extension/shared';
+import { connectDoubao } from './providers/doubao.js';
+import { connectElevenLabs } from './providers/elevenlabs.js';
+import { connectGemini } from './providers/gemini.js';
+import type { AsrStream, AsrStreamCallbacks } from './providers/types.js';
+import type { AsrAuth, AsrDisplay, AsrPlaybackContext } from '@extension/shared';
 
 interface StartMessage {
   target: 'offscreen';
   type: 'OL_ASR_OFFSCREEN_START';
   tabId: number;
   streamId: string;
-  token: string;
+  auth: AsrAuth;
   language: string;
+  display: AsrDisplay;
   context: AsrPlaybackContext;
 }
 
@@ -26,9 +31,9 @@ interface ReanchorMessage {
   target: 'offscreen';
   type: 'OL_ASR_OFFSCREEN_REANCHOR';
   tabId: number;
-  token: string;
+  auth: AsrAuth;
   language: string;
-  context: AsrPlaybackContext;
+  context?: AsrPlaybackContext;
 }
 
 interface GetStateMessage {
@@ -46,45 +51,37 @@ interface SetContextMessage {
 
 type InboundMessage = StartMessage | StopMessage | PauseMessage | ReanchorMessage | GetStateMessage | SetContextMessage;
 
-interface ElevenLabsMessage {
-  message_type?: string;
-  text?: string;
-  language_code?: string;
-  words?: AsrWord[];
-  error?: string;
-  message?: string;
-}
-
-const ELEVENLABS_ERROR_TYPES = new Set([
-  'auth_error',
-  'quota_exceeded',
-  'transcriber_error',
-  'input_error',
-  'error',
-  'commit_throttled',
-  'unaccepted_terms',
-  'rate_limited',
-  'queue_overflow',
-  'resource_exhausted',
-  'session_time_limit_exceeded',
-  'chunk_size_exceeded',
-  'insufficient_audio_activity',
-]);
-
 interface ActiveCapture {
   tabId: number;
-  stream: MediaStream;
+  display: AsrDisplay;
+  mediaStream: MediaStream;
   audioContext: AudioContext;
   source: MediaStreamAudioSourceNode;
   worklet: AudioWorkletNode;
   silentGain: GainNode;
-  socket: WebSocket | null;
+  asr: AsrStream | null;
   sessionId: string;
   context: AsrPlaybackContext;
+  /** No stream should be open: user/video pause, or a silence auto-pause. */
   paused: boolean;
+  /** Paused by the silence gate; audio coming back resumes the stream. */
+  silencePaused: boolean;
+  /** A resume was requested from the background and is still pending. */
+  resumeRequested: boolean;
+  lastSoundAt: number;
+  /** Audio held while a stream is (re)connecting, oldest first. */
+  backlog: ArrayBuffer[];
   stopping: boolean;
   status: string;
 }
+
+/** 200 ms chunks: stop streaming after this long without any sound, so a
+ *  paused or silent tab doesn't keep a billed recognition session open. */
+const SILENCE_PAUSE_MS = 25_000;
+/** Peak below this (of 32768) counts as silence. */
+const SILENCE_PEAK = 260;
+/** Up to ~6 s of audio is replayed once a reconnecting stream is ready. */
+const MAX_BACKLOG_CHUNKS = 30;
 
 let active: ActiveCapture | null = null;
 
@@ -104,101 +101,129 @@ const updateState = (capture: ActiveCapture, status: string, error?: string, rec
   });
 };
 
-const bytesToBase64 = (buffer: ArrayBuffer): string => {
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  const BLOCK = 0x8000;
-  for (let i = 0; i < bytes.length; i += BLOCK) {
-    binary += String.fromCharCode(...bytes.subarray(i, Math.min(bytes.length, i + BLOCK)));
+const hasSound = (pcm: ArrayBuffer): boolean => {
+  const samples = new Int16Array(pcm);
+  // A coarse scan is enough to tell speech/music from digital silence.
+  for (let i = 0; i < samples.length; i += 8) {
+    if (samples[i] > SILENCE_PEAK || samples[i] < -SILENCE_PEAK) return true;
   }
-  return btoa(binary);
+  return false;
 };
 
-const socketUrl = (token: string, language: string): string => {
-  const url = new URL('wss://api.elevenlabs.io/v1/speech-to-text/realtime');
-  url.searchParams.set('model_id', 'scribe_v2_realtime');
-  url.searchParams.set('token', token);
-  url.searchParams.set('audio_format', 'pcm_16000');
-  url.searchParams.set('include_timestamps', 'true');
-  url.searchParams.set('include_language_detection', 'true');
-  url.searchParams.set('commit_strategy', 'vad');
-  url.searchParams.set('vad_silence_threshold_secs', '0.8');
-  if (language && language !== 'auto') url.searchParams.set('language_code', language);
-  return url.toString();
+const openStream = (auth: AsrAuth, language: string, callbacks: AsrStreamCallbacks): AsrStream => {
+  if (auth.provider === 'gemini') return connectGemini(auth.apiKey, language, callbacks);
+  if (auth.provider === 'doubao') return connectDoubao(callbacks);
+  return connectElevenLabs(auth.token, language, callbacks);
 };
 
-const handleSocketMessage = (capture: ActiveCapture, raw: string): void => {
-  let message: ElevenLabsMessage;
-  try {
-    message = JSON.parse(raw) as ElevenLabsMessage;
-  } catch {
-    return;
-  }
-  if (active !== capture) return;
-
-  if (message.message_type === 'session_started') {
-    capture.paused = false;
-    updateState(capture, 'listening');
-    return;
-  }
-  if (message.message_type === 'partial_transcript') {
-    sendBackground({
-      type: 'OL_ASR_OFFSCREEN_PARTIAL',
-      tabId: capture.tabId,
-      videoId: capture.context.videoId,
-      sessionId: capture.sessionId,
-      text: message.text ?? '',
-    });
-    return;
-  }
-  if (message.message_type === 'committed_transcript_with_timestamps') {
-    sendBackground({
-      type: 'OL_ASR_OFFSCREEN_COMMITTED',
-      tabId: capture.tabId,
-      videoId: capture.context.videoId,
-      sessionId: capture.sessionId,
-      text: message.text ?? '',
-      words: message.words ?? [],
-      languageCode: message.language_code,
-      anchorVideoTimeMs: capture.context.videoTimeMs,
-      playbackRate: capture.context.playbackRate,
-    });
-    return;
-  }
-  if (message.message_type && ELEVENLABS_ERROR_TYPES.has(message.message_type)) {
-    const error = message.error ?? message.message ?? message.message_type;
-    // Hitting the per-session time limit only ends this stream; a fresh
-    // token + socket can pick up where it left off.
-    updateState(capture, 'error', error, message.message_type === 'session_time_limit_exceeded');
-  }
-};
-
-const connectSocket = (capture: ActiveCapture, token: string, language: string): void => {
-  capture.socket?.close();
+const connectStream = (capture: ActiveCapture, auth: AsrAuth, language: string): void => {
+  capture.asr?.close();
+  capture.asr = null;
   capture.sessionId = crypto.randomUUID();
   capture.paused = true;
+  capture.silencePaused = false;
+  capture.resumeRequested = false;
   updateState(capture, 'reconnecting');
 
-  const socket = new WebSocket(socketUrl(token, language));
-  capture.socket = socket;
-  socket.addEventListener('open', () => {
-    if (active !== capture || capture.socket !== socket) {
-      socket.close();
+  const sessionId = capture.sessionId;
+  const current = (): boolean => active === capture && capture.sessionId === sessionId && !capture.stopping;
+
+  const stream = openStream(auth, language, {
+    onOpen: () => {
+      if (current()) updateState(capture, 'capturing');
+    },
+    onReady: () => {
+      if (!current()) return;
+      capture.paused = false;
+      capture.lastSoundAt = Date.now();
+      updateState(capture, 'listening');
+      // Replay what was said while the stream was coming up.
+      for (const chunk of capture.backlog.splice(0)) stream.sendAudio(chunk);
+    },
+    onPartial: text => {
+      if (!current()) return;
+      sendBackground({
+        type: 'OL_ASR_OFFSCREEN_PARTIAL',
+        tabId: capture.tabId,
+        videoId: capture.context.videoId,
+        sessionId,
+        text,
+      });
+    },
+    onCommitted: commit => {
+      if (!current()) return;
+      sendBackground({
+        type: 'OL_ASR_OFFSCREEN_COMMITTED',
+        tabId: capture.tabId,
+        videoId: capture.context.videoId,
+        sessionId,
+        text: commit.text,
+        words: commit.words,
+        languageCode: commit.languageCode,
+        anchorVideoTimeMs: capture.context.videoTimeMs,
+        playbackRate: capture.context.playbackRate,
+      });
+    },
+    onError: (message, recoverable) => {
+      if (!current()) return;
+      capture.paused = true;
+      updateState(capture, 'error', message, recoverable);
+    },
+    onClose: () => {
+      if (!current() || capture.paused) return;
+      capture.paused = true;
+      updateState(capture, 'error', 'Transcription connection closed', true);
+    },
+  });
+  capture.asr = stream;
+};
+
+/** Close the provider stream but keep capturing (the tab stays audible). */
+const pauseStream = (capture: ActiveCapture, bySilence: boolean): void => {
+  capture.paused = true;
+  capture.silencePaused = bySilence;
+  capture.resumeRequested = false;
+  capture.backlog.length = 0;
+  capture.asr?.close();
+  capture.asr = null;
+  // Invalidate callbacks of the stream that was just closed.
+  capture.sessionId = crypto.randomUUID();
+  updateState(capture, 'paused');
+};
+
+const onAudioChunk = (capture: ActiveCapture, pcm: ArrayBuffer): void => {
+  if (active !== capture || capture.stopping) return;
+  const now = Date.now();
+  // The silence gate only runs for side-panel sessions: overlay sessions are
+  // paused and re-anchored by the page from the video's own play/pause events.
+  const gated = capture.display === 'sidepanel';
+  const sound = gated ? hasSound(pcm) : true;
+  if (sound) capture.lastSoundAt = now;
+
+  if (capture.asr?.ready && !capture.paused) {
+    if (gated && now - capture.lastSoundAt > SILENCE_PAUSE_MS) {
+      pauseStream(capture, true);
       return;
     }
-    updateState(capture, 'capturing');
-  });
-  socket.addEventListener('message', event => {
-    if (typeof event.data === 'string') handleSocketMessage(capture, event.data);
-  });
-  socket.addEventListener('error', () => {
-    if (active === capture && !capture.stopping) updateState(capture, 'error', 'ElevenLabs connection failed');
-  });
-  socket.addEventListener('close', () => {
-    if (active === capture && capture.socket === socket && !capture.stopping && !capture.paused) {
-      updateState(capture, 'error', 'ElevenLabs connection closed', true);
+    capture.asr.sendAudio(pcm);
+    return;
+  }
+
+  if (!gated) return;
+
+  if (capture.silencePaused) {
+    if (!sound) return;
+    // Sound is back: ask the background for fresh credentials and hold the
+    // audio until the new stream is ready.
+    if (!capture.resumeRequested) {
+      capture.resumeRequested = true;
+      sendBackground({ type: 'OL_ASR_OFFSCREEN_RESUME', tabId: capture.tabId });
     }
-  });
+  } else if (capture.status !== 'reconnecting' && capture.status !== 'capturing') {
+    return;
+  }
+  capture.backlog.push(pcm);
+  if (capture.backlog.length > MAX_BACKLOG_CHUNKS) capture.backlog.shift();
 };
 
 const stopCapture = async (tabId?: number): Promise<void> => {
@@ -206,12 +231,12 @@ const stopCapture = async (tabId?: number): Promise<void> => {
   if (!capture || (tabId !== undefined && capture.tabId !== tabId)) return;
   active = null;
   capture.stopping = true;
-  capture.socket?.close();
+  capture.asr?.close();
   capture.worklet.port.onmessage = null;
   capture.worklet.disconnect();
   capture.source.disconnect();
   capture.silentGain.disconnect();
-  for (const track of capture.stream.getTracks()) track.stop();
+  for (const track of capture.mediaStream.getTracks()) track.stop();
   await capture.audioContext.close().catch(() => undefined);
   sendBackground({
     type: 'OL_ASR_OFFSCREEN_STATE',
@@ -223,7 +248,7 @@ const stopCapture = async (tabId?: number): Promise<void> => {
 
 const startCapture = async (message: StartMessage): Promise<void> => {
   await stopCapture();
-  const stream = await navigator.mediaDevices.getUserMedia({
+  const mediaStream = await navigator.mediaDevices.getUserMedia({
     audio: {
       mandatory: {
         chromeMediaSource: 'tab',
@@ -234,18 +259,18 @@ const startCapture = async (message: StartMessage): Promise<void> => {
   });
 
   // Run the graph at the device's native rate so the re-routed playback keeps
-  // full quality; the worklet downsamples its copy to 16 kHz for ElevenLabs.
+  // full quality; the worklet downsamples its copy to 16 kHz for recognition.
   const audioContext = new AudioContext();
   await audioContext.audioWorklet.addModule(chrome.runtime.getURL('offscreen/pcm-worklet.js'));
   await audioContext.resume();
 
-  const source = audioContext.createMediaStreamSource(stream);
+  const source = audioContext.createMediaStreamSource(mediaStream);
   const worklet = new AudioWorkletNode(audioContext, 'openlingo-pcm-processor');
   const silentGain = audioContext.createGain();
   silentGain.gain.value = 0;
 
   // Tab capture mutes the original tab output. Reconnect the captured stream so
-  // the viewer continues to hear the video while ASR runs.
+  // the viewer continues to hear the tab while recognition runs.
   source.connect(audioContext.destination);
   source.connect(worklet);
   worklet.connect(silentGain);
@@ -253,34 +278,36 @@ const startCapture = async (message: StartMessage): Promise<void> => {
 
   const capture: ActiveCapture = {
     tabId: message.tabId,
-    stream,
+    display: message.display,
+    mediaStream,
     audioContext,
     source,
     worklet,
     silentGain,
-    socket: null,
+    asr: null,
     sessionId: crypto.randomUUID(),
     context: message.context,
     paused: true,
+    silencePaused: false,
+    resumeRequested: false,
+    lastSoundAt: Date.now(),
+    backlog: [],
     stopping: false,
     status: 'capturing',
   };
   active = capture;
   updateState(capture, 'capturing');
 
-  worklet.port.onmessage = event => {
-    if (active !== capture || capture.paused || capture.socket?.readyState !== WebSocket.OPEN) return;
-    const buffer = event.data as ArrayBuffer;
-    capture.socket.send(
-      JSON.stringify({
-        message_type: 'input_audio_chunk',
-        audio_base_64: bytesToBase64(buffer),
-        sample_rate: 16_000,
-      }),
-    );
-  };
+  // The tab was closed or the capture revoked: nothing left to transcribe.
+  for (const track of mediaStream.getAudioTracks()) {
+    track.addEventListener('ended', () => {
+      if (active === capture) void stopCapture(capture.tabId);
+    });
+  }
 
-  connectSocket(capture, message.token, message.language);
+  worklet.port.onmessage = event => onAudioChunk(capture, event.data as ArrayBuffer);
+
+  connectStream(capture, message.auth, message.language);
 };
 
 chrome.runtime.onMessage.addListener((raw: unknown, _sender, sendResponse) => {
@@ -310,12 +337,7 @@ chrome.runtime.onMessage.addListener((raw: unknown, _sender, sendResponse) => {
   }
   if (message.type === 'OL_ASR_OFFSCREEN_PAUSE') {
     const pause = message as PauseMessage;
-    if (active?.tabId === pause.tabId) {
-      active.paused = true;
-      active.socket?.close();
-      active.socket = null;
-      updateState(active, 'paused');
-    }
+    if (active?.tabId === pause.tabId) pauseStream(active, false);
     sendResponse({ ok: true });
     return false;
   }
@@ -325,8 +347,10 @@ chrome.runtime.onMessage.addListener((raw: unknown, _sender, sendResponse) => {
       sendResponse({ ok: false, message: 'No active capture' });
       return false;
     }
-    active.context = reanchor.context;
-    connectSocket(active, reanchor.token, reanchor.language);
+    if (reanchor.context) active.context = reanchor.context;
+    const backlog = active.backlog.splice(0);
+    connectStream(active, reanchor.auth, reanchor.language);
+    active.backlog.push(...backlog);
     sendResponse({ ok: true });
     return false;
   }
@@ -344,6 +368,7 @@ chrome.runtime.onMessage.addListener((raw: unknown, _sender, sendResponse) => {
             tabId: active.tabId,
             videoId: active.context.videoId,
             status: active.status,
+            display: active.display,
           }
         : {
             tabId: query.tabId,

@@ -33,11 +33,29 @@ const manifest = {
     'https://api.deepseek.com/*',
     'https://api.openai.com/*',
     'https://*.youtube.com/*',
-    ...(!IS_FIREFOX ? ['https://api.elevenlabs.io/*'] : []),
+    ...(!IS_FIREFOX
+      ? [
+          'https://api.elevenlabs.io/*',
+          'https://generativelanguage.googleapis.com/*',
+          'https://openspeech.bytedance.com/*',
+        ]
+      : []),
   ],
   permissions: IS_FIREFOX
-    ? ['storage', 'tabs', 'webRequest']
-    : ['storage', 'tabs', 'webRequest', 'tabCapture', 'offscreen'],
+    ? ['storage', 'tabs', 'webRequest', 'contextMenus']
+    : [
+        'storage',
+        'tabs',
+        'webRequest',
+        'contextMenus',
+        'tabCapture',
+        'offscreen',
+        'sidePanel',
+        // Doubao (Volcengine) speech recognition authenticates its WebSocket
+        // with handshake headers, added by a session rule for that endpoint.
+        'declarativeNetRequestWithHostAccess',
+      ],
+  ...(!IS_FIREFOX ? { side_panel: { default_path: 'side-panel/index.html' } } : {}),
   options_page: 'options/index.html',
   background: {
     service_worker: 'background.js',

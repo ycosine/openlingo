@@ -14,6 +14,8 @@ export interface PendingUnit {
   retries: number;
   /** Epoch ms when the current `sent` attempt times out. */
   deadline: number;
+  /** Pixels from the viewport when queued (0 = on screen); nearest goes first. */
+  distance: number;
 }
 
 export interface TranslateResultMessage {
@@ -27,6 +29,8 @@ export interface TranslateErrorMessage {
   sessionId: string;
   code: string;
   message: string;
+  /** Units of the failed request; absent for session-wide failures. */
+  ids?: string[];
 }
 
 export interface TranslateBackoffMessage {
@@ -43,4 +47,11 @@ export interface ScanOptions {
   targetLang?: string;
   /** Starting index for unit ids in this scan pass. */
   nextUnitIndex: number;
+  /** Called for each subtree skipped only because it is currently hidden. */
+  onHiddenSkip?: (el: HTMLElement) => void;
+  /** Extra filter for unit candidates (e.g. "intersects the selection"). */
+  accept?: (el: HTMLElement) => boolean;
+  /** User pointed at this content explicitly: skip the chrome / label /
+   *  already-target-language heuristics. */
+  force?: boolean;
 }

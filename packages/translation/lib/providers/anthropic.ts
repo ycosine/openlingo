@@ -1,3 +1,4 @@
+import { translateBatched } from './batch.js';
 import { DEFAULT_SYSTEM_PROMPT_TEMPLATE, expandTemplate } from './openai-compatible.js';
 import { TranslationError } from '../types.js';
 import Anthropic from '@anthropic-ai/sdk';
@@ -47,7 +48,8 @@ export const createAnthropicProvider = (cred: ProviderCredential): TranslationPr
 
   return {
     id: 'anthropic',
-    maxTextsPerRequest: 1,
+    // Several paragraphs share one request via the `%%` protocol (see batch.ts).
+    maxTextsPerRequest: 6,
     softMaxCharsPerRequest: 6_000,
     preservesHtml: true,
     credentialFields: ['apiKey'],
@@ -62,33 +64,30 @@ export const createAnthropicProvider = (cred: ProviderCredential): TranslationPr
       const system = expandTemplate(template, req.targetLang);
       const client = makeClient(apiKey);
 
-      const out: string[] = [];
-      for (let i = 0; i < req.texts.length; i += 1) {
+      const callOne = async (text: string, onDelta?: (accumulated: string) => void): Promise<string> => {
         const params: Anthropic.MessageCreateParamsNonStreaming = {
           model,
           max_tokens: MAX_TOKENS,
           system,
-          messages: [{ role: 'user', content: req.texts[i] }],
+          messages: [{ role: 'user', content: text }],
         };
         try {
-          if (req.onPartial) {
-            const onPartial = req.onPartial;
-            const index = i;
+          if (onDelta) {
             const stream = client.messages.stream(params, { signal: req.signal });
             let accumulated = '';
             stream.on('text', delta => {
               accumulated += delta;
-              onPartial(index, accumulated);
+              onDelta(accumulated);
             });
-            out.push(textFrom(await stream.finalMessage()));
-          } else {
-            out.push(textFrom(await client.messages.create(params, { signal: req.signal })));
+            return textFrom(await stream.finalMessage());
           }
+          return textFrom(await client.messages.create(params, { signal: req.signal }));
         } catch (err) {
           throw toTranslationError(err);
         }
-      }
-      return out;
+      };
+
+      return translateBatched(req.texts, callOne, { systemPrompt: template, onPartial: req.onPartial });
     },
 
     async validate(c: ProviderCredential): Promise<ValidateResult> {

@@ -74,11 +74,17 @@ class TranslateScheduler {
     this.startHeartbeat();
   }
 
-  addUnits(units: PendingUnit[]): void {
+  /**
+   * Register freshly scanned units. By default they wait for the viewport
+   * observer; `immediate` queues them right away (explicit selection).
+   */
+  addUnits(units: PendingUnit[], options: { immediate?: boolean } = {}): void {
     for (const u of units) {
       this.units.set(u.id, u);
-      this.observeUnit(u);
+      if (options.immediate) this.enqueue(u);
+      else this.observeUnit(u);
     }
+    if (options.immediate) this.flush();
   }
 
   /** Drop a unit whose source content changed — its translation is stale. */
@@ -100,6 +106,7 @@ class TranslateScheduler {
     if (this.intersectionObserver) return;
     this.intersectionObserver = new IntersectionObserver(
       entries => {
+        const viewportHeight = window.innerHeight;
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
           const el = entry.target as HTMLElement;
@@ -107,9 +114,14 @@ class TranslateScheduler {
           if (!id) continue;
           const unit = this.units.get(id);
           if (!unit) continue;
+          // The observer's margin reaches well past the screen; remember how
+          // far out each unit is so what the reader sees is translated first.
+          const rect = entry.boundingClientRect;
+          unit.distance = rect.bottom < 0 ? -rect.bottom : rect.top > viewportHeight ? rect.top - viewportHeight : 0;
           this.enqueue(unit);
           this.intersectionObserver?.unobserve(el);
         }
+        if (this.pendingQueue.size >= FLUSH_BATCH_SIZE) this.flush();
       },
       { rootMargin: VIEWPORT_ROOT_MARGIN },
     );
@@ -134,12 +146,9 @@ class TranslateScheduler {
     this.scheduleFlush();
   }
 
-  /** Fixed-cadence flush: every 150ms or when 8 units accumulate. */
+  /** Coalesce queued units into one message per short window, so a burst is
+   *  sent nearest-first instead of in discovery order. */
   private scheduleFlush(): void {
-    if (this.pendingQueue.size >= FLUSH_BATCH_SIZE) {
-      this.flush();
-      return;
-    }
     if (this.flushTimer) return;
     this.flushTimer = window.setTimeout(() => {
       this.flushTimer = 0;
@@ -155,13 +164,17 @@ class TranslateScheduler {
     if (this.pendingQueue.size === 0 || !this.sessionId || !this.transport) return;
 
     const batch: Array<{ id: string; html: string }> = [];
-    const ids = [...this.pendingQueue];
+    const queued: PendingUnit[] = [];
+    for (const id of this.pendingQueue) {
+      const unit = this.units.get(id);
+      if (unit) queued.push(unit);
+    }
     this.pendingQueue.clear();
+    // Stable sort: on-screen units first, then by distance; ties keep document order.
+    queued.sort((a, b) => a.distance - b.distance);
 
     const now = Date.now();
-    for (const id of ids) {
-      const unit = this.units.get(id);
-      if (!unit) continue;
+    for (const unit of queued) {
       if (unit.status !== 'queued' && unit.status !== 'failed_retryable') continue;
       if (!unit.el.isConnected) {
         this.failFinal(unit);
@@ -224,8 +237,17 @@ class TranslateScheduler {
       const unit = this.units.get(r.id);
       if (!unit) continue;
       if (unit.status === 'done') continue;
+      if (!unit.el.isConnected) continue;
+      // A late answer for a unit we had given up on is still a good answer.
+      if (!unit.placeholder) unit.placeholder = createPlaceholder(unit.el);
       swapPlaceholderToTranslation(unit, r.html);
       unit.deadline = 0;
+      const retry = this.retryTimers.get(unit.id);
+      if (retry) {
+        window.clearTimeout(retry);
+        this.retryTimers.delete(unit.id);
+      }
+      this.pendingQueue.delete(unit.id);
     }
     if (!this.firstResultSeen) {
       this.firstResultSeen = true;
@@ -250,9 +272,12 @@ class TranslateScheduler {
       return;
     }
 
-    // Retryable: RATE_LIMIT / HTTP_ERROR / UNKNOWN — only in-flight units.
+    // Retryable: RATE_LIMIT / HTTP_ERROR / UNKNOWN — only the units of the
+    // failed request (older backgrounds don't say which: all in-flight ones).
+    const failed = msg.ids ? new Set(msg.ids) : null;
     for (const unit of this.units.values()) {
       if (unit.status !== 'sent') continue;
+      if (failed && !failed.has(unit.id)) continue;
       if (unit.retries < MAX_RETRIES) {
         unit.retries += 1;
         unit.status = 'failed_retryable';

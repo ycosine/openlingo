@@ -1,9 +1,13 @@
 import {
   BLOCK_TAGS,
+  CHROME_NAME_LINK_DENSITY,
+  CHROME_NAME_RE,
   EXCLUDE_ROLES,
   HARD_EXCLUDE_TAGS,
   INLINE_WHITELIST_TAGS,
-  LINK_DENSITY_MAX_CHARS,
+  LABEL_MAX_CHARS,
+  LABEL_MAX_CJK_CHARS,
+  LABEL_MAX_WORDS,
   LINK_DENSITY_THRESHOLD,
   MIN_MEANINGFUL_LEN,
   SERIALIZE_KEEP_TAGS,
@@ -78,14 +82,58 @@ const shouldSkipAsTargetLanguage = (text: string, targetLang?: string): boolean 
 
 // ─── Semantic exclusion ─────────────────────────────────────────────────────
 
-const hasArticleMainSectionAncestor = (el: Element): boolean => {
+const hasAncestorTag = (el: Element, tags: ReadonlySet<string>): boolean => {
   let cur: Element | null = el.parentElement;
   while (cur && cur !== document.documentElement) {
-    const t = cur.tagName;
-    if (t === 'ARTICLE' || t === 'MAIN' || t === 'SECTION') return true;
+    if (tags.has(cur.tagName)) return true;
     cur = cur.parentElement;
   }
   return false;
+};
+
+const CONTENT_ANCESTORS = new Set(['ARTICLE', 'MAIN']);
+const SECTION_ANCESTORS = new Set(['SECTION']);
+
+/**
+ * A <header>/<footer> is page chrome unless it belongs to content: inside an
+ * article/main it is the article's own header; inside a bare <section> it only
+ * counts as content when it carries no navigation (many sites wrap the whole
+ * page, site header included, in one <section>).
+ */
+const isChromeHeaderOrFooter = (el: Element): boolean => {
+  if (hasAncestorTag(el, CONTENT_ANCESTORS)) return false;
+  if (hasAncestorTag(el, SECTION_ANCESTORS)) return !!el.querySelector('nav, [role="navigation"]');
+  return true;
+};
+
+const linkTextLength = (el: Element): number => {
+  let total = 0;
+  el.querySelectorAll('a').forEach(a => {
+    total += (a.textContent ?? '').trim().length;
+  });
+  return total;
+};
+
+/**
+ * Div-built navigation: no <nav>/role, but the class or id says what it is
+ * (`navbar`, `sidebar-menu`, `breadcrumbs`, `site-footer` …). Names alone are
+ * too weak — `has-sidebar` sits on page wrappers — so the element must also
+ * look like chrome: no main content inside, and mostly links (or tiny).
+ */
+const looksLikeChromeByName = (el: Element): boolean => {
+  if (el === document.body || el === document.documentElement) return false;
+  const className = typeof el.className === 'string' ? el.className : '';
+  if (!el.id && !className) return false;
+  if (!CHROME_NAME_RE.test(`${el.id} ${className}`)) return false;
+  if (el.querySelector('main, article, [role="main"], h1')) return false;
+  const total = (el.textContent ?? '').trim().length;
+  if (total === 0) return false;
+  return linkTextLength(el) / total > CHROME_NAME_LINK_DENSITY;
+};
+
+const isEditable = (el: Element): boolean => {
+  const v = el.getAttribute('contenteditable');
+  return v !== null && v !== 'false';
 };
 
 /** True if this element (and its subtree) should be rejected by the scanner. */
@@ -98,16 +146,45 @@ const isSemanticallyExcluded = (el: Element): boolean => {
 
   if (tag === 'NAV') return true;
 
-  if (tag === 'HEADER' || tag === 'FOOTER') {
-    if (!hasArticleMainSectionAncestor(el)) return true;
-  }
+  if ((tag === 'HEADER' || tag === 'FOOTER') && isChromeHeaderOrFooter(el)) return true;
 
   const role = (el.getAttribute('role') ?? '').toLowerCase().trim();
   if (role && EXCLUDE_ROLES.has(role)) return true;
 
   if (el.hasAttribute('aria-haspopup') && el.getAttribute('aria-haspopup') !== 'false') return true;
 
+  if (isEditable(el)) return true;
+
+  if (looksLikeChromeByName(el)) return true;
+
   return false;
+};
+
+/**
+ * Incremental scans start from an arbitrary mutated node, so the exclusion of
+ * its ancestors (a dropdown rendered inside <nav>, a paragraph typed into a
+ * rich-text editor) has to be checked explicitly — the top-down walk never
+ * passed through them.
+ */
+const isInsideExcludedRegion = (el: Element, cache?: Map<Element, boolean>): boolean => {
+  const chain: Element[] = [];
+  let excluded = false;
+  let cur: Element | null = el.parentElement;
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    const known = cache?.get(cur);
+    if (known !== undefined) {
+      excluded = known;
+      break;
+    }
+    chain.push(cur);
+    if (isSemanticallyExcluded(cur)) {
+      excluded = true;
+      break;
+    }
+    cur = cur.parentElement;
+  }
+  if (cache) for (const visited of chain) cache.set(visited, excluded);
+  return excluded;
 };
 
 const hasSourceOrTargetMark = (el: Element): boolean => {
@@ -185,19 +262,61 @@ const isInlineOnlySubtree = (el: Element): boolean => {
   return true;
 };
 
-const linkTextLength = (el: Element): number => {
-  let total = 0;
-  el.querySelectorAll('a').forEach(a => {
-    total += (a.textContent ?? '').trim().length;
-  });
-  return total;
+// ─── Label / navigation heuristics ──────────────────────────────────────────
+
+const CJK_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
+const SENTENCE_END_RE = /[.!?。！？]$/;
+
+/** UI-label sized text: "Sign in", "Pull requests", "Terms of Service". */
+const isShortLabel = (raw: string): boolean => {
+  const text = raw.replace(/\s+/g, ' ').trim();
+  if (!text) return true;
+  if (SENTENCE_END_RE.test(text)) return false;
+  if (CJK_RE.test(text)) return text.length <= LABEL_MAX_CJK_CHARS;
+  return text.length <= LABEL_MAX_CHARS && text.split(' ').length <= LABEL_MAX_WORDS;
 };
 
+const HEADING_SELECTOR = 'h1, h2, h3, h4, h5, h6';
+
+/**
+ * Navigation-like link cluster: the block is mostly link text AND every link
+ * is label-sized (menus, breadcrumbs, tag lists, "12 comments | hide | share").
+ * Link-only blocks with real sentences — headline lists, "related articles" —
+ * are content and stay translatable. Headings are never treated as navigation.
+ */
 const failsLinkDensityHeuristic = (el: Element): boolean => {
   const total = (el.textContent ?? '').trim().length;
-  if (total === 0 || total >= LINK_DENSITY_MAX_CHARS) return false;
-  const links = linkTextLength(el);
-  return links / total > LINK_DENSITY_THRESHOLD;
+  if (total === 0) return false;
+  if (el.closest(HEADING_SELECTOR)) return false;
+
+  const wrappingLink = el.closest('a');
+  if (wrappingLink) return isShortLabel(el.textContent ?? '');
+
+  const links = Array.from(el.querySelectorAll('a'));
+  if (links.length === 0) return false;
+  let linkChars = 0;
+  for (const a of links) linkChars += (a.textContent ?? '').trim().length;
+  if (linkChars / total <= LINK_DENSITY_THRESHOLD) return false;
+  return links.every(a => isShortLabel(a.textContent ?? ''));
+};
+
+const INTERACTIVE_SELECTOR = '[role="link"], [role="menuitem"], [role="option"], [onclick], summary';
+
+/**
+ * Clickable label that is not a link: JS-driven menu items, tabs, chips,
+ * "Show more" toggles. Only label-sized text qualifies, so clickable cards
+ * with real copy are still translated.
+ */
+const isInteractiveLabel = (el: HTMLElement, text: string): boolean => {
+  if (!isShortLabel(text)) return false;
+  if (el.closest(HEADING_SELECTOR)) return false;
+  if (el.closest(INTERACTIVE_SELECTOR)) return true;
+  if (!el.isConnected) return false;
+  try {
+    return window.getComputedStyle(el).cursor === 'pointer';
+  } catch {
+    return false;
+  }
 };
 
 const isBlockCandidate = (el: HTMLElement): boolean => {
@@ -268,20 +387,26 @@ const serializeUnitHtml = (el: HTMLElement): string => {
 
 // ─── Scan ───────────────────────────────────────────────────────────────────
 
-const shouldAcceptWalkerNode = (el: HTMLElement): number => {
-  if (hasSourceOrTargetMark(el)) return NodeFilter.FILTER_REJECT;
-  if (isSemanticallyExcluded(el)) return NodeFilter.FILTER_REJECT;
-  if (SKIP_TAGS.has(el.tagName)) return NodeFilter.FILTER_REJECT;
-  // Hidden: skip for this pass but do NOT permanently mark — P4 re-scans on attr change.
-  if (isHiddenStyle(el)) return NodeFilter.FILTER_REJECT;
-  if (el.getAttribute('contenteditable') === 'true') return NodeFilter.FILTER_REJECT;
-  return NodeFilter.FILTER_ACCEPT;
+type RejectReason = 'hidden' | 'excluded';
+
+const rejectReason = (el: HTMLElement, force: boolean): RejectReason | null => {
+  if (hasSourceOrTargetMark(el)) return 'excluded';
+  // An explicit selection overrides the "is this page chrome?" guesses; only
+  // nodes that can never hold prose stay excluded.
+  if (force ? SKIP_TAGS.has(el.tagName) && !HARD_EXCLUDE_TAGS.has(el.tagName) : isSemanticallyExcluded(el)) {
+    return 'excluded';
+  }
+  // Hidden: skip for this pass but do NOT permanently mark — the caller is
+  // told so it can re-scan when the element becomes visible.
+  if (isHiddenStyle(el)) return 'hidden';
+  return null;
 };
 
 const tryMakeUnit = (el: HTMLElement, opts: ScanOptions, units: PendingUnit[], counter: { next: number }): boolean => {
   if (hasRecordedAncestor(el)) return false;
   if (hasSourceOrTargetMark(el)) return false;
   if (!isInlineOnlySubtree(el)) return false;
+  if (opts.accept && !opts.accept(el)) return false;
 
   // Kill leftovers from a previous render BEFORE serializing, otherwise the old
   // translation (a whitelisted <span>) gets unwrapped into the new unit's html.
@@ -289,8 +414,11 @@ const tryMakeUnit = (el: HTMLElement, opts: ScanOptions, units: PendingUnit[], c
 
   const text = textExcludingTargets(el).trim();
   if (!isMeaningfulText(text)) return false;
-  if (failsLinkDensityHeuristic(el)) return false;
-  if (shouldSkipAsTargetLanguage(text, opts.targetLang)) return false;
+  if (!opts.force) {
+    if (failsLinkDensityHeuristic(el)) return false;
+    if (isInteractiveLabel(el, text)) return false;
+    if (shouldSkipAsTargetLanguage(text, opts.targetLang)) return false;
+  }
 
   const html = serializeUnitHtml(el);
   const plain = stripDiscardPlaceholders(html)
@@ -310,76 +438,119 @@ const tryMakeUnit = (el: HTMLElement, opts: ScanOptions, units: PendingUnit[], c
     status: 'discovered',
     retries: 0,
     deadline: 0,
+    distance: 0,
   });
   return true;
 };
 
-/**
- * Depth-first: for each block-like element, either take it as a paragraph unit
- * (inline-only content) or recurse into children.
- */
-const visitBlock = (el: HTMLElement, opts: ScanOptions, units: PendingUnit[], counter: { next: number }): void => {
-  if (shouldAcceptWalkerNode(el) === NodeFilter.FILTER_REJECT) return;
-
-  // Block-like: take as a unit when fully inline, otherwise recurse.
-  // Bare inline leaves (span/a hanging outside a paragraph) are not units (plan 1.2.3).
-  if (isBlockCandidate(el) || el === document.body) {
-    if (el !== document.body && tryMakeUnit(el, opts, units, counter)) return;
+const rootElements = (root: ParentNode): HTMLElement[] => {
+  if (root.nodeType === Node.ELEMENT_NODE) return [root as HTMLElement];
+  if (root.nodeType === Node.DOCUMENT_NODE) {
+    const body = (root as Document).body;
+    return body ? [body] : [];
   }
-
-  for (const child of Array.from(el.children)) {
-    visitBlock(child as HTMLElement, opts, units, counter);
-  }
+  // Fragment / detached: walk element children
+  return Array.from(root.childNodes).filter((n): n is HTMLElement => n.nodeType === Node.ELEMENT_NODE);
 };
+
+/** How many elements to visit between clock checks. */
+const BUDGET_CHECK_EVERY = 16;
+
+/**
+ * A resumable depth-first scan. `run(budgetMs)` visits elements in document
+ * order until the time budget is spent, so a large page is scanned across
+ * several short tasks instead of one long main-thread block.
+ *
+ * For each block-like element: take it as a paragraph unit when its content is
+ * inline-only, otherwise descend into its children. Bare inline leaves
+ * (span/a hanging outside a paragraph) are not units.
+ */
+class ScanTask {
+  private readonly stack: HTMLElement[] = [];
+  private readonly counter: { next: number };
+  private readonly opts: ScanOptions;
+  private resumed = false;
+  /** Units found so far across all `run` calls. */
+  found = 0;
+
+  constructor(roots: ParentNode[], opts: ScanOptions, counter?: { next: number }) {
+    this.opts = opts;
+    this.counter = counter ?? { next: opts.nextUnitIndex };
+    const starts: HTMLElement[] = [];
+    for (const root of roots) starts.push(...rootElements(root));
+    for (let i = starts.length - 1; i >= 0; i -= 1) this.stack.push(starts[i]);
+  }
+
+  get done(): boolean {
+    return this.stack.length === 0;
+  }
+
+  get nextUnitIndex(): number {
+    return this.counter.next;
+  }
+
+  /** Drop all remaining work. */
+  cancel(): void {
+    this.stack.length = 0;
+  }
+
+  run(budgetMs = Number.POSITIVE_INFINITY): PendingUnit[] {
+    const units: PendingUnit[] = [];
+    const bounded = Number.isFinite(budgetMs);
+    const startedAt = bounded ? performance.now() : 0;
+    let visited = 0;
+
+    while (this.stack.length > 0) {
+      const el = this.stack.pop()!;
+      // The page may have changed between slices.
+      if (this.resumed && !el.isConnected) continue;
+      this.visit(el, units);
+      visited += 1;
+      if (bounded && visited % BUDGET_CHECK_EVERY === 0 && performance.now() - startedAt >= budgetMs) break;
+    }
+
+    this.resumed = true;
+    this.found += units.length;
+    return units;
+  }
+
+  private visit(el: HTMLElement, units: PendingUnit[]): void {
+    const reason = rejectReason(el, !!this.opts.force);
+    if (reason) {
+      if (reason === 'hidden') this.opts.onHiddenSkip?.(el);
+      return;
+    }
+
+    if (el !== document.body && isBlockCandidate(el) && tryMakeUnit(el, this.opts, units, this.counter)) return;
+
+    const children = el.children;
+    for (let i = children.length - 1; i >= 0; i -= 1) this.stack.push(children[i] as HTMLElement);
+  }
+}
 
 /**
  * Scan a root for translation units using semantic exclusion + paragraph-block
  * granularity + serialization whitelist.
  */
-const scanRoot = (root: ParentNode, opts: ScanOptions): ScanResult => {
-  const units: PendingUnit[] = [];
-  const counter = { next: opts.nextUnitIndex };
+const scanRoot = (root: ParentNode, opts: ScanOptions): ScanResult => scanRoots([root], opts);
 
-  const start: Element | null =
-    root.nodeType === Node.ELEMENT_NODE
-      ? (root as Element)
-      : root.nodeType === Node.DOCUMENT_NODE
-        ? (root as Document).body
-        : null;
-
-  if (!start) {
-    // Fragment / detached: walk element children
-    for (const child of Array.from((root as ParentNode).childNodes)) {
-      if (child.nodeType === Node.ELEMENT_NODE) {
-        visitBlock(child as HTMLElement, opts, units, counter);
-      }
-    }
-    return { units, nextUnitIndex: counter.next };
-  }
-
-  visitBlock(start as HTMLElement, opts, units, counter);
-  return { units, nextUnitIndex: counter.next };
-};
-
-/**
- * Incremental scan for mutation targets: scan each root separately.
- */
+/** Synchronous scan of several roots (tests, small subtrees). */
 const scanRoots = (roots: ParentNode[], opts: ScanOptions): ScanResult => {
-  let next = opts.nextUnitIndex;
-  const units: PendingUnit[] = [];
-  for (const root of roots) {
-    const r = scanRoot(root, { ...opts, nextUnitIndex: next });
-    units.push(...r.units);
-    next = r.nextUnitIndex;
-  }
-  return { units, nextUnitIndex: next };
+  const task = new ScanTask(roots, opts);
+  const units = task.run();
+  return { units, nextUnitIndex: task.nextUnitIndex };
 };
 
 export {
   failsLinkDensityHeuristic,
+  isBlockCandidate,
   isHiddenStyle,
+  isInsideExcludedRegion,
+  isInteractiveLabel,
   isMeaningfulText,
   isSemanticallyExcluded,
+  isShortLabel,
+  ScanTask,
   scanRoot,
   scanRoots,
   serializeUnitHtml,
