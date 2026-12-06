@@ -3,6 +3,8 @@ export type ProviderId = 'google-free' | 'deepl' | 'anthropic' | 'deepseek' | 'o
 export type CredentialField = 'apiKey' | 'baseUrl' | 'model' | 'systemPrompt';
 
 export interface ProviderCredential {
+  /** Display name for the custom provider (e.g. "My Qwen"). */
+  name?: string;
   apiKey?: string;
   baseUrl?: string;
   model?: string;

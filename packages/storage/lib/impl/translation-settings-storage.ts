@@ -27,6 +27,8 @@ interface VideoSubtitlesSettingsType {
   youtubeAsrLanguage: string;
   /** Realtime speech-to-text backend used for live transcription. */
   asrProvider: 'elevenlabs' | 'gemini' | 'doubao';
+  /** Side-panel transcript also transcribes the user's microphone as "Me". */
+  asrMicEnabled: boolean;
   /** LLM-driven re-segmentation (slower / costlier — opt-in). */
   youtubeAiSegmentation: boolean;
   /** Auto-translate live captions on Teams / Zoom / Meet. */
@@ -64,6 +66,7 @@ const VIDEO_SUBTITLES_DEFAULTS: VideoSubtitlesSettingsType = {
   youtubeAsrFallbackEnabled: true,
   youtubeAsrLanguage: 'auto',
   asrProvider: 'elevenlabs',
+  asrMicEnabled: false,
   youtubeAiSegmentation: false,
   meetingsAutoEnable: true,
   preferHumanCaptions: true,
@@ -73,7 +76,7 @@ const VIDEO_SUBTITLES_DEFAULTS: VideoSubtitlesSettingsType = {
 };
 
 const DEFAULTS: TranslationSettingsType = {
-  provider: 'google-free',
+  provider: 'deepl',
   targetLang: 'ZH',
   sourceLang: 'auto',
   displayStyle: 'block',
@@ -96,6 +99,14 @@ const normalizePageTranslationFont = (value: unknown): PageTranslationFontType =
     ? (value as PageTranslationFontType)
     : DEFAULT_PAGE_TRANSLATION_FONT;
 
+/** Providers removed from the UI; settings still pointing at them fall back. */
+const RETIRED_PROVIDERS: readonly ProviderIdType[] = ['google-free', 'anthropic'];
+
+const normalizeProvider = (value: unknown): ProviderIdType =>
+  typeof value === 'string' && !RETIRED_PROVIDERS.includes(value as ProviderIdType)
+    ? (value as ProviderIdType)
+    : DEFAULTS.provider;
+
 let lastNormalizedSource: TranslationSettingsType | null | undefined;
 let lastNormalizedValue: TranslationSettingsType = DEFAULTS;
 
@@ -109,6 +120,7 @@ const normalize = (value: TranslationSettingsType | null | undefined): Translati
       : {};
   const normalized: TranslationSettingsType = {
     ...value,
+    provider: normalizeProvider(value.provider),
     pageTranslationFont: normalizePageTranslationFont(value.pageTranslationFont),
     videoSubtitles: {
       ...VIDEO_SUBTITLES_DEFAULTS,

@@ -12,6 +12,18 @@ export type AsrProviderId = 'elevenlabs' | 'gemini' | 'doubao';
  */
 export type AsrDisplay = 'overlay' | 'sidepanel';
 
+/** Whose voice a transcript line is: the tab's audio, or the user's microphone. */
+export type AsrSpeaker = 'other' | 'me';
+
+/** State of the optional microphone ("me") stream of a side-panel session. */
+export interface AsrMicState {
+  status: AsrSessionStatus;
+  /** `MIC_PERMISSION` when the extension has no microphone access yet. */
+  error?: string;
+}
+
+export const MIC_PERMISSION_ERROR = 'MIC_PERMISSION';
+
 export interface AsrPlaybackContext {
   /** YouTube video id in overlay mode; `tab:<id>` for side-panel sessions. */
   videoId: string;
@@ -58,6 +70,8 @@ export interface AsrTranscriptSegment {
   /** Epoch ms when the utterance was committed. */
   at: number;
   languageCode?: string;
+  /** Absent = the tab's audio. */
+  speaker?: AsrSpeaker;
 }
 
 /** Snapshot the side panel loads when it opens mid-session. */
@@ -65,12 +79,16 @@ export interface AsrTranscriptSnapshot {
   state: AsrSessionState | null;
   segments: AsrTranscriptSegment[];
   partial: string;
+  /** Utterance in progress on the microphone stream. */
+  partialMe: string;
+  mic: AsrMicState | null;
 }
 
 /** Live updates broadcast to extension pages (side panel). */
 export type AsrPanelEvent =
   | { type: 'OL_ASR_EVENT'; kind: 'state'; state: AsrSessionState }
-  | { type: 'OL_ASR_EVENT'; kind: 'partial'; tabId: number; text: string }
+  | { type: 'OL_ASR_EVENT'; kind: 'partial'; tabId: number; text: string; speaker?: AsrSpeaker }
+  | { type: 'OL_ASR_EVENT'; kind: 'mic'; tabId: number; mic: AsrMicState }
   | { type: 'OL_ASR_EVENT'; kind: 'committed'; tabId: number; segment: AsrTranscriptSegment }
   | { type: 'OL_ASR_EVENT'; kind: 'cleared'; tabId: number };
 

@@ -4,11 +4,13 @@ import type {
   AsrAuth,
   AsrCommittedEvent,
   AsrDisplay,
+  AsrMicState,
   AsrPanelEvent,
   AsrPlaybackContext,
   AsrPrepareResponse,
   AsrProviderId,
   AsrSessionState,
+  AsrSpeaker,
   AsrStartResponse,
   AsrTranscriptSegment,
   AsrTranscriptSnapshot,
@@ -72,6 +74,12 @@ interface ClearTranscriptMessage {
   type: 'OL_ASR_CLEAR_TRANSCRIPT';
 }
 
+/** Apply the "transcribe my microphone" setting to the running session. */
+interface SetMicMessage {
+  type: 'OL_ASR_SET_MIC';
+  enabled: boolean;
+}
+
 interface OffscreenStateMessage {
   target: 'background';
   type: 'OL_ASR_OFFSCREEN_STATE';
@@ -88,6 +96,7 @@ interface OffscreenPartialMessage {
   tabId: number;
   videoId: string;
   sessionId: string;
+  speaker?: AsrSpeaker;
   text: string;
 }
 
@@ -97,6 +106,7 @@ interface OffscreenCommittedMessage {
   tabId: number;
   videoId: string;
   sessionId: string;
+  speaker?: AsrSpeaker;
   text: string;
   words: AsrWord[];
   languageCode?: string;
@@ -108,6 +118,15 @@ interface OffscreenResumeMessage {
   target: 'background';
   type: 'OL_ASR_OFFSCREEN_RESUME';
   tabId: number;
+  speaker?: AsrSpeaker;
+}
+
+interface OffscreenMicStateMessage {
+  target: 'background';
+  type: 'OL_ASR_OFFSCREEN_MIC_STATE';
+  tabId: number;
+  status: AsrSessionState['status'];
+  error?: string;
 }
 
 type IncomingMessage =
@@ -120,10 +139,12 @@ type IncomingMessage =
   | ReanchorMessage
   | TranscriptMessage
   | ClearTranscriptMessage
+  | SetMicMessage
   | OffscreenStateMessage
   | OffscreenPartialMessage
   | OffscreenCommittedMessage
-  | OffscreenResumeMessage;
+  | OffscreenResumeMessage
+  | OffscreenMicStateMessage;
 
 /** What a running session was started with; needed to reconnect it. */
 interface SessionMeta {
@@ -140,6 +161,7 @@ interface Transcript {
   tabId: number;
   segments: AsrTranscriptSegment[];
   partial: string;
+  partialMe: string;
   nextId: number;
 }
 
@@ -152,6 +174,8 @@ const preparedAuths = new Map<number, PreparedAuth>();
 const states = new Map<number, AsrSessionState>();
 const metas = new Map<number, SessionMeta>();
 let transcript: Transcript | null = null;
+/** Microphone stream of the active side-panel session, if it has one. */
+let micState: AsrMicState | null = null;
 let activeTabId: number | null = null;
 /** Tab whose capture is being (re)started. Replacing a capture makes the
  *  offscreen document report the old one as idle; that must not be mistaken
@@ -371,6 +395,7 @@ const stop = async (tabId: number): Promise<void> => {
     if (activeTabId === null) await chrome.offscreen.closeDocument().catch(() => undefined);
   }
   if (activeTabId === null) await removeDoubaoHeaders();
+  micState = null;
   const current = states.get(tabId);
   if (current) publishState({ ...current, status: 'idle', error: undefined });
   metas.delete(tabId);
@@ -424,10 +449,17 @@ const start = async (message: StartMessage): Promise<AsrStartResponse> => {
     autoReconnects: 0,
   });
   if (display === 'sidepanel' && transcript?.tabId !== message.tabId) {
-    transcript = { tabId: message.tabId, segments: [], partial: '', nextId: 0 };
+    transcript = { tabId: message.tabId, segments: [], partial: '', partialMe: '', nextId: 0 };
     broadcast({ type: 'OL_ASR_EVENT', kind: 'cleared', tabId: message.tabId });
   }
   const settings = await translationSettingsStorage.get();
+  // The microphone is an add-on: failing to authorize it must not block the session.
+  const micAuth =
+    display === 'sidepanel' && settings.videoSubtitles.asrMicEnabled
+      ? await resolveAuth(prepared.auth.provider, await asrCredentialsStorage.get())
+          .then(result => result.auth)
+          .catch(() => undefined)
+      : undefined;
   publishState({ tabId: message.tabId, videoId: context.videoId, status: 'capturing' });
   const response = (await chrome.runtime
     .sendMessage({
@@ -439,6 +471,7 @@ const start = async (message: StartMessage): Promise<AsrStartResponse> => {
       language: settings.videoSubtitles.youtubeAsrLanguage,
       display,
       context,
+      micAuth,
     })
     .catch(() => undefined)) as AsrStartResponse | undefined;
   startingTabId = null;
@@ -458,13 +491,19 @@ const start = async (message: StartMessage): Promise<AsrStartResponse> => {
 
 /** Open a fresh provider stream for a running capture. `context` re-anchors
  *  the video timeline (overlay sessions); omit it to keep the current one. */
-const reanchor = async (tabId: number, context?: AsrPlaybackContext): Promise<AsrStartResponse> => {
+const reanchor = async (
+  tabId: number,
+  context?: AsrPlaybackContext,
+  speaker: AsrSpeaker = 'other',
+): Promise<AsrStartResponse> => {
   const meta = metas.get(tabId);
   const provider = meta?.provider ?? (await currentProvider());
   const { auth } = await resolveAuth(provider, await asrCredentialsStorage.get());
   const settings = await translationSettingsStorage.get();
-  const videoId = context?.videoId ?? states.get(tabId)?.videoId ?? '';
-  publishState({ tabId, videoId, status: 'reconnecting' });
+  if (speaker === 'other') {
+    const videoId = context?.videoId ?? states.get(tabId)?.videoId ?? '';
+    publishState({ tabId, videoId, status: 'reconnecting' });
+  }
   return (await chrome.runtime.sendMessage({
     target: 'offscreen',
     type: 'OL_ASR_OFFSCREEN_REANCHOR',
@@ -472,6 +511,38 @@ const reanchor = async (tabId: number, context?: AsrPlaybackContext): Promise<As
     auth,
     language: settings.videoSubtitles.youtubeAsrLanguage,
     context,
+    speaker,
+  })) as AsrStartResponse;
+};
+
+const publishMicState = (tabId: number, mic: AsrMicState): void => {
+  micState = mic.status === 'idle' ? null : mic;
+  broadcast({ type: 'OL_ASR_EVENT', kind: 'mic', tabId, mic });
+};
+
+/** Turn the microphone stream of the running side-panel session on or off. */
+const setMic = async (enabled: boolean): Promise<AsrStartResponse> => {
+  const tabId = activeTabId;
+  const meta = tabId !== null ? metas.get(tabId) : undefined;
+  // Nothing running: the setting alone decides for the next session.
+  if (tabId === null || !meta || meta.display !== 'sidepanel') return { ok: true };
+  let auth: AsrAuth | undefined;
+  if (enabled) {
+    try {
+      auth = (await resolveAuth(meta.provider, await asrCredentialsStorage.get())).auth;
+    } catch (err) {
+      publishMicState(tabId, { status: 'error', error: (err as Error).message });
+      return { ok: false, message: (err as Error).message };
+    }
+  } else if (transcript?.tabId === tabId) {
+    transcript.partialMe = '';
+  }
+  return (await chrome.runtime.sendMessage({
+    target: 'offscreen',
+    type: 'OL_ASR_OFFSCREEN_MIC',
+    tabId,
+    enabled,
+    auth,
   })) as AsrStartResponse;
 };
 
@@ -519,8 +590,12 @@ const isSidePanelSession = (tabId: number): boolean => metas.get(tabId)?.display
 
 const forwardPartial = (message: OffscreenPartialMessage): void => {
   if (isSidePanelSession(message.tabId)) {
-    if (transcript?.tabId === message.tabId) transcript.partial = message.text;
-    broadcast({ type: 'OL_ASR_EVENT', kind: 'partial', tabId: message.tabId, text: message.text });
+    const speaker = message.speaker ?? 'other';
+    if (transcript?.tabId === message.tabId) {
+      if (speaker === 'me') transcript.partialMe = message.text;
+      else transcript.partial = message.text;
+    }
+    broadcast({ type: 'OL_ASR_EVENT', kind: 'partial', tabId: message.tabId, text: message.text, speaker });
     return;
   }
   chrome.tabs
@@ -542,9 +617,11 @@ const forwardCommitted = (message: OffscreenCommittedMessage): void => {
       text,
       at: Date.now(),
       languageCode: message.languageCode,
+      ...(message.speaker === 'me' ? { speaker: 'me' as const } : {}),
     };
     transcript.nextId += 1;
-    transcript.partial = '';
+    if (message.speaker === 'me') transcript.partialMe = '';
+    else transcript.partial = '';
     transcript.segments.push(segment);
     if (transcript.segments.length > MAX_TRANSCRIPT_SEGMENTS) transcript.segments.shift();
     broadcast({ type: 'OL_ASR_EVENT', kind: 'committed', tabId: message.tabId, segment });
@@ -570,6 +647,8 @@ const transcriptSnapshot = async (): Promise<AsrTranscriptSnapshot> => {
     state: state && (state.display === 'sidepanel' || state.status === 'idle') ? state : null,
     segments: transcript?.segments ?? [],
     partial: transcript?.partial ?? '',
+    partialMe: transcript?.partialMe ?? '',
+    mic: micState,
   };
 };
 
@@ -602,7 +681,17 @@ export const registerAsrMessageHandlers = (): void => {
         if (message.status === 'listening' && !isSidePanelSession(message.tabId)) void syncAnchor(message.tabId);
       } else if (message.type === 'OL_ASR_OFFSCREEN_RESUME') {
         // Sound came back after a silence auto-pause.
-        void reanchor(message.tabId).catch(err => reportReanchorFailure(message.tabId, err));
+        if (message.speaker === 'me') {
+          void reanchor(message.tabId, undefined, 'me').catch(err =>
+            publishMicState(message.tabId, { status: 'error', error: (err as Error).message }),
+          );
+        } else {
+          void reanchor(message.tabId).catch(err => reportReanchorFailure(message.tabId, err));
+        }
+      } else if (message.type === 'OL_ASR_OFFSCREEN_MIC_STATE') {
+        if (activeTabId === message.tabId) {
+          publishMicState(message.tabId, { status: message.status, error: message.error });
+        }
       } else if (message.type === 'OL_ASR_OFFSCREEN_PARTIAL') {
         forwardPartial(message);
       } else if (message.type === 'OL_ASR_OFFSCREEN_COMMITTED') {
@@ -627,10 +716,17 @@ export const registerAsrMessageHandlers = (): void => {
       void transcriptSnapshot().then(sendResponse);
       return true;
     }
+    if (message.type === 'OL_ASR_SET_MIC') {
+      void setMic(message.enabled)
+        .then(sendResponse)
+        .catch(err => sendResponse({ ok: false, message: (err as Error).message }));
+      return true;
+    }
     if (message.type === 'OL_ASR_CLEAR_TRANSCRIPT') {
       if (transcript) {
         transcript.segments = [];
         transcript.partial = '';
+        transcript.partialMe = '';
         broadcast({ type: 'OL_ASR_EVENT', kind: 'cleared', tabId: transcript.tabId });
       }
       sendResponse({ ok: true });

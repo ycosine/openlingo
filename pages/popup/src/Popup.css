@@ -2,8 +2,8 @@ html,
 body {
   margin: 0;
   padding: 0;
-  background: #fbf7ee;
-  color: #15201f;
+  background: #ffffff;
+  color: #111827;
   font-family:
     'Geist',
     -apple-system,
@@ -19,7 +19,7 @@ body {
 }
 
 #app-container {
-  background: #fbf7ee;
+  background: #ffffff;
 }
 
 code,

@@ -165,6 +165,40 @@ button.primary {
   opacity: 0.6;
 }
 
+.segment.me {
+  padding-left: 9px;
+  border-left: 2px solid var(--accent);
+}
+
+.segment .who {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(15, 79, 74, 0.1);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.segment.live .time .who {
+  margin-left: 0;
+}
+
+.mic-status {
+  white-space: nowrap;
+}
+
+button.on {
+  background: rgba(15, 79, 74, 0.1);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.notice button {
+  margin-left: 4px;
+  padding: 2px 8px;
+}
+
 .segment.live .source {
   color: var(--ink);
 }

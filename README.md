@@ -43,6 +43,8 @@ When no YouTube caption track is available, open the toolbar popup and click **S
 
 On any tab that plays audio, click the toolbar icon → **Start in side panel**. The browser side panel opens and fills with the transcript: the original line as it is spoken, the translation right under it. It keeps listening while you use the tab, pauses the recognition stream after ~25 s of silence and resumes when sound returns, and reconnects by itself when a provider session expires. Choose original + translation, translation only or original only, change the text size, and **Copy** / **Save** the transcript. Chromium-only.
 
+In a meeting, turn on **Mic** in the panel to add your own voice as a second stream: your lines are marked **Me**, next to what the others say. The first time, a tab opens to ask for microphone access. Use headphones so the other side is not picked up twice. Your microphone audio goes to the same speech-recognition provider, only while a session is running.
+
 ## Install
 
 1. Grab `dist.zip` from a release (or build it yourself — see below) and unzip.

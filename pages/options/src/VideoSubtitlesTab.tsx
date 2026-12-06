@@ -1,6 +1,23 @@
-import { ASR_PROVIDER_LABELS, useStorage } from '@extension/shared';
-import { asrCredentialsStorage, hasAsrCredentials, translationSettingsStorage } from '@extension/storage';
-import { useEffect, useState } from 'react';
+import { useStorage } from '@extension/shared';
+import {
+  asrCredentialsStorage,
+  DOUBAO_DEFAULT_RESOURCE_ID,
+  hasAsrCredentials,
+  translationSettingsStorage,
+} from '@extension/storage';
+import HelpPopover from '@src/HelpPopover';
+import Select from '@src/Select';
+import {
+  ACCENT,
+  ACCENT_SOFT,
+  BORDER as CARD_BORDER,
+  DIVIDER,
+  INK,
+  INK_FAINT,
+  INK_SOFT,
+  INPUT_BORDER,
+} from '@src/theme';
+import { useEffect, useRef, useState } from 'react';
 import type { AsrProviderId } from '@extension/shared';
 import type {
   AsrCredentialsType,
@@ -8,24 +25,13 @@ import type {
   SubtitleStyleType,
   VideoSubtitlesSettingsType,
 } from '@extension/storage';
+import type { HelpContent } from '@src/HelpPopover';
 import type { CSSProperties, ReactNode } from 'react';
 
-const ACCENT = '#0F4F4A';
-const INK = '#15201F';
-const INK_SOFT = 'rgba(21,32,31,0.62)';
-const CARD_BORDER = 'rgba(15,79,74,0.10)';
-
-const SUPPORTED_SITES = ['YouTube', 'Any tab with audio (side panel)'];
 /** Live transcription needs Chromium's tabCapture; Firefox ships without it. */
 const ASR_AVAILABLE = typeof chrome !== 'undefined' && !!chrome.tabCapture;
 
 const ASR_PROVIDER_IDS: AsrProviderId[] = ['elevenlabs', 'gemini', 'doubao'];
-
-const ASR_PROVIDER_HINTS: Record<AsrProviderId, string> = {
-  elevenlabs: 'Scribe v2 realtime. Word-level timing, automatic language detection.',
-  gemini: 'Gemini Live transcription model. Uses a Google AI Studio API key; sessions renew automatically.',
-  doubao: '火山引擎豆包流式语音识别大模型。Best for Mandarin / English and meetings in China.',
-};
 
 interface AsrFieldSpec {
   key: keyof AsrCredentialsType;
@@ -34,16 +40,57 @@ interface AsrFieldSpec {
   secret: boolean;
 }
 
-const ASR_PROVIDER_FIELDS: Record<AsrProviderId, AsrFieldSpec[]> = {
+const ASR_PROVIDER_NAMES: Record<AsrProviderId, string> = {
+  elevenlabs: 'ElevenLabs',
+  gemini: 'Gemini',
+  doubao: 'Doubao 豆包',
+};
+
+const ASR_FIELDS: Record<AsrProviderId, AsrFieldSpec[]> = {
   elevenlabs: [{ key: 'elevenlabsApiKey', label: 'API key', placeholder: 'sk_…', secret: true }],
-  gemini: [{ key: 'geminiApiKey', label: 'Google AI Studio API key', placeholder: 'AIza…', secret: true }],
+  gemini: [{ key: 'geminiApiKey', label: 'API key', placeholder: 'AIza…', secret: true }],
   doubao: [
-    { key: 'doubaoApiKey', label: 'API Key (new console)', placeholder: 'X-Api-Key', secret: true },
-    { key: 'doubaoAppId', label: 'APP ID (old console, instead of API Key)', placeholder: 'optional', secret: false },
-    { key: 'doubaoAccessToken', label: 'Access Token (old console)', placeholder: 'optional', secret: true },
-    { key: 'doubaoResourceId', label: 'Resource ID', placeholder: 'volc.seedasr.sauc.duration', secret: false },
+    { key: 'doubaoApiKey', label: 'API key', placeholder: 'X-Api-Key', secret: true },
+    { key: 'doubaoResourceId', label: 'Resource ID', placeholder: DOUBAO_DEFAULT_RESOURCE_ID, secret: false },
   ],
 };
+
+/** Doubao's old console issues an App ID + Access Token pair instead of a key. */
+const DOUBAO_LEGACY_FIELDS: AsrFieldSpec[] = [
+  { key: 'doubaoAppId', label: 'App ID', placeholder: 'App ID', secret: false },
+  { key: 'doubaoAccessToken', label: 'Access Token', placeholder: 'Access Token', secret: true },
+];
+
+const ASR_HELP: Record<AsrProviderId, HelpContent> = {
+  elevenlabs: {
+    title: 'Get an ElevenLabs API key',
+    steps: [
+      'Sign in to ElevenLabs.',
+      'Open Developers → API Keys and create a key.',
+      'Allow Speech to Text access, then paste the key here.',
+    ],
+    link: { href: 'https://elevenlabs.io/app/settings/api-keys', label: 'Open ElevenLabs API keys' },
+  },
+  gemini: {
+    title: 'Get a Gemini API key',
+    steps: [
+      'Open Google AI Studio and sign in.',
+      'Click "Create API key".',
+      'Copy the key (it starts with AIza) and paste it here.',
+    ],
+    link: { href: 'https://aistudio.google.com/apikey', label: 'Open Google AI Studio' },
+  },
+  doubao: {
+    title: 'Get a Doubao (Volcengine) API key',
+    steps: [
+      'Open the Volcengine console → 豆包语音 (Doubao Speech).',
+      'Create an app and enable 流式语音识别大模型 (streaming ASR).',
+      'Copy its API Key and paste it here. Keep the default Resource ID unless your plan says otherwise.',
+    ],
+    link: { href: 'https://console.volcengine.com/speech/app', label: 'Open Volcengine console' },
+  },
+};
+
 const ASR_LANGUAGES = [
   { value: 'auto', label: 'Auto detect' },
   { value: 'en', label: 'English' },
@@ -57,28 +104,17 @@ const ASR_LANGUAGES = [
   { value: 'ru', label: 'Russian' },
 ];
 
-const asrSelectStyle: CSSProperties = {
-  minWidth: 128,
-  border: `0.5px solid ${CARD_BORDER}`,
-  borderRadius: 7,
-  padding: '6px 9px',
-  background: '#fff',
-  color: INK,
-  font: 'inherit',
-  fontSize: 11.5,
-};
-
 const cardStyle: CSSProperties = {
   background: '#FFFFFF',
-  borderRadius: 14,
-  border: `0.5px solid ${CARD_BORDER}`,
-  padding: '20px 22px',
-  marginBottom: 18,
+  borderRadius: 12,
+  border: `1px solid ${CARD_BORDER}`,
+  padding: 24,
+  marginBottom: 20,
 };
 
 const Card = ({ title, children }: { title: string; children: ReactNode }) => (
   <div style={cardStyle}>
-    <div style={{ fontSize: 15, fontWeight: 600, letterSpacing: 0, marginBottom: 18 }}>{title}</div>
+    <div style={{ fontSize: 17, fontWeight: 600, letterSpacing: '-0.01em', marginBottom: 10 }}>{title}</div>
     <div>{children}</div>
   </div>
 );
@@ -98,7 +134,7 @@ const Toggle = ({ value, onChange }: { value: boolean; onChange: (v: boolean) =>
       borderRadius: 999,
       cursor: 'pointer',
       flexShrink: 0,
-      background: value ? ACCENT : 'rgba(15,79,74,0.18)',
+      background: value ? ACCENT : '#D1D5DB',
       transition: 'background 0.15s',
       boxShadow: value ? `inset 0 1px 0 rgba(255,255,255,0.18)` : 'none',
     }}>
@@ -111,7 +147,7 @@ const Toggle = ({ value, onChange }: { value: boolean; onChange: (v: boolean) =>
         height: 16,
         borderRadius: 99,
         background: '#fff',
-        boxShadow: '0 1px 3px rgba(15,79,74,0.25)',
+        boxShadow: '0 1px 3px rgba(17,24,39,0.25)',
         transition: 'left 0.15s cubic-bezier(.3,.7,.4,1)',
       }}
     />
@@ -132,16 +168,16 @@ const Row = ({
   <div
     style={{
       display: 'flex',
-      alignItems: 'flex-start',
+      alignItems: 'center',
       justifyContent: 'space-between',
       gap: 16,
       padding: '12px 0',
       paddingLeft: indent ? 18 : 0,
-      borderTop: indent ? 'none' : `0.5px solid rgba(15,79,74,0.07)`,
+      borderTop: indent ? 'none' : `1px solid ${DIVIDER}`,
     }}>
     <div style={{ flex: 1, minWidth: 0 }}>
-      <div style={{ fontSize: 12.5, fontWeight: 500, color: INK, letterSpacing: 0 }}>{title}</div>
-      {hint && <div style={{ fontSize: 11, color: 'rgba(21,32,31,0.55)', marginTop: 3, lineHeight: 1.45 }}>{hint}</div>}
+      <div style={{ fontSize: 14, fontWeight: 500, color: INK, letterSpacing: 0 }}>{title}</div>
+      {hint && <div style={{ fontSize: 12.5, color: INK_FAINT, marginTop: 3, lineHeight: 1.5 }}>{hint}</div>}
     </div>
     <div style={{ flexShrink: 0 }}>{control}</div>
   </div>
@@ -165,8 +201,8 @@ const FontScaleSegmented = ({
     style={{
       display: 'flex',
       padding: 2,
-      background: 'rgba(15,79,74,0.08)',
-      borderRadius: 7,
+      background: '#F3F4F6',
+      borderRadius: 8,
       gap: 1,
     }}>
     {FONT_SCALE_OPTIONS.map(o => {
@@ -179,14 +215,14 @@ const FontScaleSegmented = ({
           style={{
             border: 0,
             fontFamily: 'inherit',
-            padding: '4px 10px',
-            borderRadius: 5,
+            padding: '6px 12px',
+            borderRadius: 6,
             cursor: 'pointer',
-            fontSize: 11.5,
+            fontSize: 13,
             fontWeight: 500,
             background: active ? '#FFFFFF' : 'transparent',
             color: active ? INK : INK_SOFT,
-            boxShadow: active ? '0 1px 2px rgba(15,79,74,0.12)' : 'none',
+            boxShadow: active ? '0 1px 2px rgba(17,24,39,0.12)' : 'none',
             minWidth: 32,
           }}>
           {o.label}
@@ -214,8 +250,8 @@ const StyleSegmented = ({
       style={{
         display: 'flex',
         padding: 2,
-        background: 'rgba(15,79,74,0.08)',
-        borderRadius: 7,
+        background: '#F3F4F6',
+        borderRadius: 8,
         gap: 1,
       }}>
       {options.map(o => {
@@ -228,14 +264,14 @@ const StyleSegmented = ({
             style={{
               border: 0,
               fontFamily: 'inherit',
-              padding: '4px 10px',
-              borderRadius: 5,
+              padding: '6px 12px',
+              borderRadius: 6,
               cursor: 'pointer',
-              fontSize: 11.5,
+              fontSize: 13,
               fontWeight: 500,
               background: active ? '#FFFFFF' : 'transparent',
               color: active ? INK : INK_SOFT,
-              boxShadow: active ? '0 1px 2px rgba(15,79,74,0.12)' : 'none',
+              boxShadow: active ? '0 1px 2px rgba(17,24,39,0.12)' : 'none',
             }}>
             {o.label}
           </button>
@@ -313,21 +349,84 @@ const PreviewPlayer = ({ style, fontScale }: { style: SubtitleStyleType; fontSca
   );
 };
 
+const inputStyle: CSSProperties = {
+  width: '100%',
+  boxSizing: 'border-box',
+  height: 40,
+  padding: '0 12px',
+  border: `1px solid ${INPUT_BORDER}`,
+  borderRadius: 8,
+  background: '#fff',
+  color: INK,
+  fontFamily: '"Geist Mono", ui-monospace, monospace',
+  fontSize: 13,
+};
+
+const AsrField = ({
+  field,
+  value,
+  onChange,
+  help,
+}: {
+  field: AsrFieldSpec;
+  value: string;
+  onChange: (v: string) => void;
+  help?: HelpContent;
+}) => (
+  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+    <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+      <label htmlFor={`asr-${field.key}`} style={{ fontSize: 13, fontWeight: 500, color: INK }}>
+        {field.label}
+      </label>
+      {help && <HelpPopover content={help} />}
+    </span>
+    <input
+      id={`asr-${field.key}`}
+      className="ol-input"
+      type={field.secret ? 'password' : 'text'}
+      value={value}
+      placeholder={field.placeholder}
+      autoComplete="off"
+      spellCheck={false}
+      onChange={event => onChange(event.target.value)}
+      style={inputStyle}
+    />
+  </div>
+);
+
+const SITES = ['Google Meet', 'Zoom', 'Microsoft Teams', 'YouTube', 'Podcasts', 'Any tab with audio'];
+
 const VideoSubtitlesTab = () => {
   const settings = useStorage(translationSettingsStorage);
   const asrCredentials = useStorage(asrCredentialsStorage);
   const v = settings.videoSubtitles;
   const provider = v.asrProvider;
   const [asrDraft, setAsrDraft] = useState<AsrCredentialsType>(asrCredentials);
-  const [asrDirty, setAsrDirty] = useState(false);
   const [asrValidating, setAsrValidating] = useState(false);
   const [asrResult, setAsrResult] = useState<{ ok: boolean; message?: string } | null>(null);
+  const [showLegacy, setShowLegacy] = useState(
+    () => !!(asrCredentials.doubaoAppId.trim() || asrCredentials.doubaoAccessToken.trim()),
+  );
+  const dirtyRef = useRef(false);
 
+  const trim = (c: AsrCredentialsType): AsrCredentialsType =>
+    Object.fromEntries(Object.entries(c).map(([key, value]) => [key, value.trim()])) as AsrCredentialsType;
+
+  // Reload from storage unless it is just the echo of our own save.
   useEffect(() => {
-    setAsrDraft(asrCredentials);
-    setAsrDirty(false);
-    setAsrResult(null);
+    if (dirtyRef.current) return;
+    setAsrDraft(prev => (JSON.stringify(trim(prev)) === JSON.stringify(asrCredentials) ? prev : asrCredentials));
   }, [asrCredentials]);
+
+  // Auto-save credentials shortly after typing stops.
+  useEffect(() => {
+    if (!dirtyRef.current) return;
+    const timer = setTimeout(() => {
+      dirtyRef.current = false;
+      void asrCredentialsStorage.set(trim(asrDraft));
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [asrDraft]);
 
   useEffect(() => {
     setAsrResult(null);
@@ -340,17 +439,9 @@ const VideoSubtitlesTab = () => {
     }));
 
   const editAsr = (field: keyof AsrCredentialsType, value: string) => {
+    dirtyRef.current = true;
     setAsrDraft(prev => ({ ...prev, [field]: value }));
-    setAsrDirty(true);
     setAsrResult(null);
-  };
-
-  const trimmedDraft = (): AsrCredentialsType =>
-    Object.fromEntries(Object.entries(asrDraft).map(([key, value]) => [key, value.trim()])) as AsrCredentialsType;
-
-  const saveAsrKey = async () => {
-    await asrCredentialsStorage.set(trimmedDraft());
-    setAsrDirty(false);
   };
 
   const validateAsrKey = async () => {
@@ -360,228 +451,246 @@ const VideoSubtitlesTab = () => {
       const result = (await chrome.runtime.sendMessage({
         type: 'OL_ASR_VALIDATE',
         provider,
-        credentials: trimmedDraft(),
+        credentials: trim(asrDraft),
       })) as { ok: boolean; message?: string };
       setAsrResult(result);
+    } catch (err) {
+      setAsrResult({ ok: false, message: (err as Error).message });
     } finally {
       setAsrValidating(false);
     }
   };
 
-  const asrFields = ASR_PROVIDER_FIELDS[provider];
   const asrComplete = hasAsrCredentials(provider, asrDraft);
+  const canTest = asrComplete && !asrValidating;
 
   return (
     <>
-      <div style={{ ...cardStyle, marginBottom: 18 }}>
-        <div style={{ fontSize: 15, fontWeight: 600, letterSpacing: 0, marginBottom: 4 }}>
-          Bilingual video subtitles
+      <div style={cardStyle}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+          <div style={{ fontSize: 17, fontWeight: 600, letterSpacing: '-0.01em' }}>Bilingual subtitles</div>
+          <Toggle value={v.enabled} onChange={val => update({ enabled: val })} />
         </div>
-        <div style={{ fontSize: 12.5, color: INK_SOFT, lineHeight: 1.5, marginBottom: 14 }}>
-          Adds a translation under the original line while a video plays. Works on YouTube once the player&apos;s own
-          captions are turned on.
-        </div>
-        <PreviewPlayer style={v.subtitleStyle} fontScale={v.subtitleFontScale} />
+        {v.enabled && (
+          <div style={{ marginTop: 16 }}>
+            <PreviewPlayer style={v.subtitleStyle} fontScale={v.subtitleFontScale} />
+          </div>
+        )}
       </div>
 
-      <Card title="Video subtitles">
-        <Row
-          title="Enable bilingual subtitles everywhere"
-          hint="When a supported video plays, OpenLingo will pair the original captions with a translation."
-          control={<Toggle value={v.enabled} onChange={val => update({ enabled: val })} />}
-        />
-      </Card>
-
-      <Card title="YouTube">
-        <Row
-          title="Auto-enable on YouTube"
-          hint="Show bilingual subtitles automatically when a YouTube video starts."
-          control={<Toggle value={v.youtubeAutoEnable} onChange={val => update({ youtubeAutoEnable: val })} />}
-        />
-        <Row
-          title="Translate captions with OpenLingo"
-          hint="Use your selected provider to translate. When off, YouTube's own machine translation is used as a fallback."
-          control={<Toggle value={v.youtubeTranslate} onChange={val => update({ youtubeTranslate: val })} />}
-        />
-        <Row
-          title="Basic sentence re-segmentation"
-          hint="Stitches YouTube's auto-captions into cleaner sentences before translating."
-          control={
-            <Toggle value={v.youtubeBasicSegmentation} onChange={val => update({ youtubeBasicSegmentation: val })} />
-          }
-        />
-      </Card>
+      {v.enabled && (
+        <Card title="YouTube">
+          <Row
+            title="Auto-enable on YouTube"
+            control={<Toggle value={v.youtubeAutoEnable} onChange={val => update({ youtubeAutoEnable: val })} />}
+          />
+          <Row
+            title="Translate captions with OpenLingo"
+            control={<Toggle value={v.youtubeTranslate} onChange={val => update({ youtubeTranslate: val })} />}
+          />
+          <Row
+            title="Sentence re-segmentation"
+            control={
+              <Toggle value={v.youtubeBasicSegmentation} onChange={val => update({ youtubeBasicSegmentation: val })} />
+            }
+          />
+          {ASR_AVAILABLE && (
+            <Row
+              title="Transcribe videos without captions"
+              control={
+                <Toggle
+                  value={v.youtubeAsrFallbackEnabled}
+                  onChange={val => update({ youtubeAsrFallbackEnabled: val })}
+                />
+              }
+            />
+          )}
+        </Card>
+      )}
 
       {ASR_AVAILABLE && (
-        <Card title="Live transcription (speech recognition)">
+        <Card title="Live transcript">
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingBottom: 14 }}>
+            {SITES.map(site => (
+              <span
+                key={site}
+                style={{
+                  fontSize: 12.5,
+                  padding: '4px 10px',
+                  borderRadius: 99,
+                  background: '#F3F4F6',
+                  color: INK_SOFT,
+                }}>
+                {site}
+              </span>
+            ))}
+          </div>
           <Row
-            title="Offer live transcription when captions are unavailable"
-            hint="Chrome 116+ only. Audio is captured only after you start it from the popup or the side panel. The side-panel transcript works on any tab with audio — meetings, videos, podcasts."
-            control={
-              <Toggle
-                value={v.youtubeAsrFallbackEnabled}
-                onChange={val => update({ youtubeAsrFallbackEnabled: val })}
+            title="Include my microphone as “Me”"
+            control={<Toggle value={v.asrMicEnabled} onChange={val => update({ asrMicEnabled: val })} />}
+          />
+        </Card>
+      )}
+
+      {ASR_AVAILABLE && (
+        <Card title="Speech recognition">
+          <div
+            role="radiogroup"
+            aria-label="Speech recognition service"
+            style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 8 }}>
+            {ASR_PROVIDER_IDS.map(id => {
+              const active = id === provider;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => update({ asrProvider: id })}
+                  style={{
+                    height: 48,
+                    padding: '0 14px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    cursor: 'pointer',
+                    fontFamily: 'inherit',
+                    fontSize: 14,
+                    fontWeight: 600,
+                    color: INK,
+                    background: active ? ACCENT_SOFT : '#FFFFFF',
+                    border: `1px solid ${active ? ACCENT : CARD_BORDER}`,
+                    boxShadow: active ? `0 0 0 1px ${ACCENT}` : 'none',
+                    borderRadius: 10,
+                  }}>
+                  <img src={`/options/logos/${id}.svg`} width={20} height={20} alt="" />
+                  {ASR_PROVIDER_NAMES[id]}
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            style={{
+              marginTop: 16,
+              paddingTop: 16,
+              borderTop: `1px solid ${DIVIDER}`,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
+            }}>
+            {ASR_FIELDS[provider].map((field, index) => (
+              <AsrField
+                key={field.key}
+                field={field}
+                value={asrDraft[field.key]}
+                onChange={val => editAsr(field.key, val)}
+                help={index === 0 ? ASR_HELP[provider] : undefined}
               />
-            }
-          />
-          <Row
-            title="Speech recognition provider"
-            hint={ASR_PROVIDER_HINTS[provider]}
-            control={
-              <select
-                value={provider}
-                onChange={event => update({ asrProvider: event.target.value as AsrProviderId })}
-                style={asrSelectStyle}>
-                {ASR_PROVIDER_IDS.map(id => (
-                  <option key={id} value={id}>
-                    {ASR_PROVIDER_LABELS[id]}
-                  </option>
-                ))}
-              </select>
-            }
-          />
-          <Row
-            title="Recognition language"
-            hint="Auto detection works for most audio; fixing the language can improve speed and accuracy. Doubao detects Mandarin, English and Chinese dialects on its own and ignores this setting."
-            control={
-              <select
-                value={v.youtubeAsrLanguage}
-                onChange={event => update({ youtubeAsrLanguage: event.target.value })}
-                style={asrSelectStyle}>
-                {ASR_LANGUAGES.map(language => (
-                  <option key={language.value} value={language.value}>
-                    {language.label}
-                  </option>
-                ))}
-              </select>
-            }
-          />
-          <div style={{ padding: '12px 0 2px', borderTop: `0.5px solid rgba(15,79,74,0.07)` }}>
-            <div style={{ fontSize: 12.5, fontWeight: 500, color: INK }}>
-              {ASR_PROVIDER_LABELS[provider]} credentials
-            </div>
-            <div style={{ fontSize: 11, color: 'rgba(21,32,31,0.55)', marginTop: 3, lineHeight: 1.45 }}>
-              Stored in your browser profile and sent only to the provider.
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
-              {asrFields.map(field => (
-                <label key={field.key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 11, color: 'rgba(21,32,31,0.62)' }}>{field.label}</span>
-                  <input
-                    type={field.secret ? 'password' : 'text'}
-                    value={asrDraft[field.key]}
-                    placeholder={field.placeholder}
-                    onChange={event => editAsr(field.key, event.target.value)}
-                    style={{
-                      minWidth: 0,
-                      border: `0.5px solid ${CARD_BORDER}`,
-                      borderRadius: 8,
-                      padding: '8px 10px',
-                      background: '#fff',
-                      color: INK,
-                      fontFamily: '"Geist Mono", ui-monospace, monospace',
-                      fontSize: 11.5,
-                    }}
-                  />
-                </label>
-              ))}
-            </div>
-            <div style={{ display: 'flex', gap: 8, marginTop: 10, justifyContent: 'flex-end' }}>
+            ))}
+
+            {provider === 'doubao' && (
+              <>
+                <button
+                  type="button"
+                  aria-expanded={showLegacy}
+                  onClick={() => setShowLegacy(open => !open)}
+                  style={{
+                    alignSelf: 'flex-start',
+                    border: 0,
+                    padding: 0,
+                    background: 'transparent',
+                    color: ACCENT,
+                    fontFamily: 'inherit',
+                    fontSize: 13,
+                    cursor: 'pointer',
+                  }}>
+                  {showLegacy ? 'Hide old-console credentials' : 'Use App ID + Access Token (old console)'}
+                </button>
+                {showLegacy && (
+                  <div
+                    style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
+                    {DOUBAO_LEGACY_FIELDS.map(field => (
+                      <AsrField
+                        key={field.key}
+                        field={field}
+                        value={asrDraft[field.key]}
+                        onChange={val => editAsr(field.key, val)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+
+            <div style={{ display: 'flex', alignItems: 'flex-end', gap: 12, flexWrap: 'wrap' }}>
+              <div style={{ flex: '1 1 200px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <span style={{ fontSize: 13, fontWeight: 500, color: INK }}>Language</span>
+                <Select
+                  ariaLabel="Recognition language"
+                  value={v.youtubeAsrLanguage}
+                  onChange={lang => update({ youtubeAsrLanguage: lang })}
+                  options={ASR_LANGUAGES}
+                />
+              </div>
               <button
                 type="button"
-                disabled={!asrComplete || asrValidating}
-                onClick={validateAsrKey}
+                disabled={!canTest}
+                onClick={() => void validateAsrKey()}
                 style={{
-                  border: `0.5px solid ${CARD_BORDER}`,
+                  height: 40,
+                  padding: '0 16px',
+                  border: `1px solid ${INPUT_BORDER}`,
                   borderRadius: 8,
-                  padding: '7px 12px',
                   background: '#fff',
-                  color: ACCENT,
-                  cursor: !asrComplete || asrValidating ? 'default' : 'pointer',
-                  opacity: !asrComplete || asrValidating ? 0.45 : 1,
-                  font: 'inherit',
-                  fontSize: 11.5,
-                  fontWeight: 600,
+                  color: INK,
+                  cursor: canTest ? 'pointer' : 'default',
+                  opacity: canTest ? 1 : 0.5,
+                  fontFamily: 'inherit',
+                  fontSize: 13.5,
+                  fontWeight: 500,
                 }}>
-                {asrValidating ? 'Testing…' : 'Test'}
-              </button>
-              <button
-                type="button"
-                disabled={!asrDirty}
-                onClick={() => void saveAsrKey()}
-                style={{
-                  border: 0,
-                  borderRadius: 8,
-                  padding: '7px 12px',
-                  background: ACCENT,
-                  color: '#fff',
-                  cursor: asrDirty ? 'pointer' : 'default',
-                  opacity: asrDirty ? 1 : 0.45,
-                  font: 'inherit',
-                  fontSize: 11.5,
-                  fontWeight: 600,
-                }}>
-                Save
+                {asrValidating ? 'Testing…' : 'Test connection'}
               </button>
             </div>
+
             {asrResult && (
               <div
+                role={asrResult.ok ? 'status' : 'alert'}
                 style={{
-                  marginTop: 9,
-                  padding: '8px 10px',
+                  padding: '10px 12px',
                   borderRadius: 8,
-                  background: asrResult.ok ? '#E8F2EA' : '#FBEAEA',
-                  color: asrResult.ok ? '#1F5A41' : '#7A2828',
-                  fontSize: 11.5,
+                  background: asrResult.ok ? '#ECFDF5' : '#FEF2F2',
+                  color: asrResult.ok ? '#065F46' : '#991B1B',
+                  fontSize: 13,
                 }}>
                 {asrResult.ok
-                  ? asrResult.message || `Key works. ${ASR_PROVIDER_LABELS[provider]} is ready.`
-                  : asrResult.message || 'Key validation failed.'}
+                  ? asrResult.message || `Connected. ${ASR_PROVIDER_NAMES[provider]} is ready.`
+                  : asrResult.message || 'Test failed.'}
               </div>
             )}
           </div>
         </Card>
       )}
 
-      <Card title="Caption preferences">
-        <Row
-          title="Filter out non-speech sounds"
-          hint="Drops bracketed cues like (music) or (applause) so the line stays focused on dialogue."
-          control={<Toggle value={v.filterAmbient} onChange={val => update({ filterAmbient: val })} />}
-        />
-        <Row
-          title="Subtitle style"
-          hint="Typography applied to the translated line. Original line always follows the platform's own caption style."
-          control={<StyleSegmented value={v.subtitleStyle} onChange={val => update({ subtitleStyle: val })} />}
-        />
-        <Row
-          title="Subtitle font size"
-          hint="Relative to the platform's original caption size."
-          control={
-            <FontScaleSegmented value={v.subtitleFontScale} onChange={val => update({ subtitleFontScale: val })} />
-          }
-        />
-      </Card>
-
-      <Card title="Supported sites">
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingTop: 2 }}>
-          {SUPPORTED_SITES.map(s => (
-            <span
-              key={s}
-              style={{
-                fontSize: 11.5,
-                padding: '4px 10px',
-                borderRadius: 99,
-                background: 'rgba(15,79,74,0.06)',
-                color: INK,
-                fontFamily: '"Geist Mono", ui-monospace, monospace',
-                letterSpacing: 0,
-              }}>
-              {s}
-            </span>
-          ))}
-        </div>
-      </Card>
+      {v.enabled && (
+        <Card title="Subtitle appearance">
+          <Row
+            title="Filter out non-speech sounds"
+            control={<Toggle value={v.filterAmbient} onChange={val => update({ filterAmbient: val })} />}
+          />
+          <Row
+            title="Style"
+            control={<StyleSegmented value={v.subtitleStyle} onChange={val => update({ subtitleStyle: val })} />}
+          />
+          <Row
+            title="Size"
+            control={
+              <FontScaleSegmented value={v.subtitleFontScale} onChange={val => update({ subtitleFontScale: val })} />
+            }
+          />
+        </Card>
+      )}
     </>
   );
 };

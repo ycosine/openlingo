@@ -20,11 +20,13 @@
     "type-check": "tsc --noEmit"
   },
   "dependencies": {
+    "@extension/i18n": "workspace:*",
     "@extension/shared": "workspace:*",
     "@extension/storage": "workspace:*",
+    "@extension/translation": "workspace:*",
     "@extension/ui": "workspace:*",
-    "@extension/i18n": "workspace:*",
-    "@extension/translation": "workspace:*"
+    "@radix-ui/react-popover": "^1.3.2",
+    "@radix-ui/react-select": "^2.4.2"
   },
   "devDependencies": {
     "@extension/tailwindcss-config": "workspace:*",

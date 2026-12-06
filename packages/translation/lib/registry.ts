@@ -40,13 +40,30 @@ export interface ProviderPreset {
   credentialFields: CredentialField[];
 }
 
+/** Providers offered in the UI, in display order. `google-free` and
+ *  `anthropic` still resolve in getProvider() so old settings keep working
+ *  until they are normalized, but they are no longer selectable. */
 export const PROVIDER_PRESETS: ProviderPreset[] = [
   {
-    id: 'google-free',
-    name: 'Google',
-    tier: 'Free',
-    endpoint: 'translate.googleapis.com',
-    credentialFields: [],
+    id: 'openai',
+    name: 'OpenAI',
+    tier: 'GPT',
+    endpoint: 'api.openai.com',
+    defaults: {
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-6-luna',
+    },
+    credentialFields: ['baseUrl', 'model', 'apiKey', 'systemPrompt'],
+  },
+  {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    tier: 'Chat',
+    endpoint: 'api.deepseek.com',
+    defaults: {
+      model: 'deepseek-flash',
+    },
+    credentialFields: ['model', 'apiKey', 'systemPrompt'],
   },
   {
     id: 'deepl',
@@ -56,39 +73,9 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     credentialFields: ['apiKey'],
   },
   {
-    id: 'anthropic',
-    name: 'Anthropic',
-    tier: 'Claude',
-    endpoint: 'api.anthropic.com',
-    defaults: {
-      model: 'claude-opus-4-8',
-    },
-    credentialFields: ['model', 'apiKey', 'systemPrompt'],
-  },
-  {
-    id: 'deepseek',
-    name: 'DeepSeek',
-    tier: 'Chat',
-    endpoint: 'api.deepseek.com',
-    defaults: {
-      model: 'deepseek-chat',
-    },
-    credentialFields: ['model', 'apiKey', 'systemPrompt'],
-  },
-  {
-    id: 'openai',
-    name: 'OpenAI',
-    tier: 'GPT',
-    endpoint: 'api.openai.com',
-    defaults: {
-      model: 'gpt-4o-mini',
-    },
-    credentialFields: ['model', 'apiKey', 'systemPrompt'],
-  },
-  {
     id: 'openai-compatible',
     name: 'Custom',
-    tier: 'OpenAI API',
+    tier: 'Any OpenAI API',
     endpoint: 'custom endpoint',
     credentialFields: ['baseUrl', 'model', 'apiKey', 'systemPrompt'],
   },

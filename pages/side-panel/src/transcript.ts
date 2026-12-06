@@ -21,7 +21,7 @@ const buildTranscriptText = (
   segments
     .map(segment => {
       const translation = translationOf(segment);
-      const lines = [`[${formatClock(segment.at)}]`];
+      const lines = [`[${formatClock(segment.at)}]${segment.speaker === 'me' ? ' Me' : ''}`];
       if (mode !== 'translation' || !translation) lines.push(segment.text);
       if (mode !== 'original' && translation && !isEcho(segment.text, translation)) lines.push(translation);
       return lines.join('\n');
