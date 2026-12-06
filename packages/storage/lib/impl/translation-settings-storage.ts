@@ -27,6 +27,8 @@ interface VideoSubtitlesSettingsType {
   youtubeAsrLanguage: string;
   /** Realtime speech-to-text backend used for live transcription. */
   asrProvider: 'elevenlabs' | 'gemini' | 'doubao';
+  /** Side-panel transcript also transcribes the user's microphone as "Me". */
+  asrMicEnabled: boolean;
   /** LLM-driven re-segmentation (slower / costlier — opt-in). */
   youtubeAiSegmentation: boolean;
   /** Auto-translate live captions on Teams / Zoom / Meet. */
@@ -64,6 +66,7 @@ const VIDEO_SUBTITLES_DEFAULTS: VideoSubtitlesSettingsType = {
   youtubeAsrFallbackEnabled: true,
   youtubeAsrLanguage: 'auto',
   asrProvider: 'elevenlabs',
+  asrMicEnabled: false,
   youtubeAiSegmentation: false,
   meetingsAutoEnable: true,
   preferHumanCaptions: true,

@@ -24,6 +24,17 @@ describe('buildTranscriptText', () => {
   });
 });
 
+describe('speaker labels', () => {
+  it('marks microphone lines as Me in the export', () => {
+    const mine = [
+      { id: 2, text: '我同意这个方案', at: new Date(2026, 0, 1, 9, 6, 0).getTime(), speaker: 'me' as const },
+    ];
+    expect(buildTranscriptText(mine, () => 'I agree with this plan', 'both')).toBe(
+      '[09:06:00] Me\n我同意这个方案\nI agree with this plan',
+    );
+  });
+});
+
 describe('helpers', () => {
   it('isEcho ignores case and spacing', () => {
     expect(isEcho('Hello  World', 'hello world')).toBe(true);

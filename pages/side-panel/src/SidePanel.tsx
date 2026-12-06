@@ -1,9 +1,16 @@
-import { ASR_PROVIDER_LABELS, sidePanelMediaKey, useStorage, withSuspense } from '@extension/shared';
+import {
+  ASR_PROVIDER_LABELS,
+  MIC_PERMISSION_ERROR,
+  sidePanelMediaKey,
+  useStorage,
+  withSuspense,
+} from '@extension/shared';
 import { asrCredentialsStorage, hasAsrCredentials, translationSettingsStorage } from '@extension/storage';
 import { LiveTranslator } from '@src/live-translator';
 import { buildTranscriptText, formatClock, isEcho, partialSlice } from '@src/transcript';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type {
+  AsrMicState,
   AsrPanelEvent,
   AsrPrepareResponse,
   AsrSessionState,
@@ -53,6 +60,74 @@ const dotClass = (state: AsrSessionState | null): string => {
 
 const segmentKey = (segment: AsrTranscriptSegment): string => `s${segment.id}`;
 
+/** Join class names, skipping falsy ones. */
+const cx = (...names: Array<string | false | null | undefined>): string => names.filter(Boolean).join(' ');
+
+const micLabel = (mic: AsrMicState | null, enabled: boolean, running: boolean): string => {
+  if (!enabled) return '';
+  if (!running || !mic) return 'Mic on';
+  if (mic.status === 'error') return mic.error === MIC_PERMISSION_ERROR ? 'Mic needs permission' : 'Mic error';
+  if (mic.status === 'listening') return 'Mic listening';
+  if (mic.status === 'paused') return 'Mic idle';
+  return 'Mic starting…';
+};
+
+const MIC_PERMISSION_URL = 'side-panel/index.html?mic=1';
+
+const setMicSetting = (enabled: boolean): Promise<void> =>
+  translationSettingsStorage.set(prev => ({
+    ...prev,
+    videoSubtitles: { ...prev.videoSubtitles, asrMicEnabled: enabled },
+  }));
+
+/**
+ * Full-tab page that asks for microphone access. Chrome cannot show the
+ * permission prompt from the side panel or the offscreen document, so the
+ * grant has to happen in a regular tab of the extension; it then applies to
+ * every extension page.
+ */
+const MicPermission = () => {
+  const [phase, setPhase] = useState<'asking' | 'granted' | 'denied'>('asking');
+
+  const request = useCallback(async () => {
+    setPhase('asking');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      for (const track of stream.getTracks()) track.stop();
+      await setMicSetting(true);
+      await chrome.runtime.sendMessage({ type: 'OL_ASR_SET_MIC', enabled: true }).catch(() => undefined);
+      setPhase('granted');
+      window.setTimeout(() => window.close(), 1500);
+    } catch {
+      setPhase('denied');
+    }
+  }, []);
+
+  useEffect(() => {
+    void request();
+  }, [request]);
+
+  return (
+    <div className="empty" style={{ maxWidth: 460, margin: '80px auto' }}>
+      <h2>Microphone access for OpenLingo</h2>
+      {phase === 'asking' &&
+        'Choose “Allow” in the browser prompt so your own voice can be added to the live transcript.'}
+      {phase === 'granted' &&
+        'Microphone enabled. You can close this tab — your lines will appear as “Me” in the side panel.'}
+      {phase === 'denied' && (
+        <>
+          Microphone access was blocked. Allow it from the icon in the address bar, then try again.
+          <div style={{ marginTop: 12 }}>
+            <button type="button" className="primary" onClick={() => void request()}>
+              Try again
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
+
 const SidePanel = () => {
   const settings = useStorage(translationSettingsStorage);
   const credentials = useStorage(asrCredentialsStorage);
@@ -62,6 +137,9 @@ const SidePanel = () => {
   const [state, setState] = useState<AsrSessionState | null>(null);
   const [segments, setSegments] = useState<AsrTranscriptSegment[]>([]);
   const [partial, setPartial] = useState('');
+  const [partialMe, setPartialMe] = useState('');
+  const [mic, setMic] = useState<AsrMicState | null>(null);
+  const micEnabled = settings.videoSubtitles.asrMicEnabled;
   const [, setTranslationTick] = useState(0);
   const [notice, setNotice] = useState('');
   const [starting, setStarting] = useState(false);
@@ -142,21 +220,40 @@ const SidePanel = () => {
           event.state.status === 'idle' && current ? { ...current, status: 'idle', error: undefined } : event.state,
         );
         if (event.state.status === 'listening') setNotice('');
+        if (event.state.status === 'idle') {
+          setMic(null);
+          setPartialMe('');
+        }
         return;
       }
       if (event.kind === 'cleared') {
         setSegments([]);
         setPartial('');
+        setPartialMe('');
         carriedRef.current = null;
         return;
       }
+      if (event.kind === 'mic') {
+        setMic(event.mic.status === 'idle' ? null : event.mic);
+        if (event.mic.status === 'idle') setPartialMe('');
+        return;
+      }
       if (event.kind === 'partial') {
+        if (event.speaker === 'me') {
+          setPartialMe(event.text);
+          return;
+        }
         partialRef.current.text = event.text;
         setPartial(event.text);
         if (wantTranslation) sendPartialTranslation();
         return;
       }
       // committed
+      if (event.segment.speaker === 'me') {
+        setPartialMe('');
+        setSegments(prev => (prev.some(s => s.id === event.segment.id) ? prev : [...prev, event.segment]));
+        return;
+      }
       const live = partialRef.current;
       const translator = translatorRef.current;
       const preview = live.unitId ? (translator?.translations.get(live.unitId) ?? '') : '';
@@ -189,6 +286,8 @@ const SidePanel = () => {
         setState(snapshot.state);
         setSegments(snapshot.segments);
         setPartial(snapshot.partial);
+        setPartialMe(snapshot.partialMe ?? '');
+        setMic(snapshot.mic ?? null);
         partialRef.current.text = snapshot.partial;
       })
       .catch(() => undefined);
@@ -298,6 +397,31 @@ const SidePanel = () => {
     setPartial('');
   };
 
+  const openMicPermission = () => {
+    void chrome.tabs.create({ url: chrome.runtime.getURL(MIC_PERMISSION_URL) });
+  };
+
+  const onToggleMic = async () => {
+    const next = !micEnabled;
+    if (next) {
+      // The grant can only be requested from a regular tab; that page turns
+      // the microphone on once access is allowed.
+      const permission = await navigator.permissions
+        .query({ name: 'microphone' as PermissionName })
+        .then(status => status.state)
+        .catch(() => 'prompt');
+      if (permission !== 'granted') {
+        openMicPermission();
+        return;
+      }
+    }
+    await setMicSetting(next);
+    const response = (await chrome.runtime
+      .sendMessage({ type: 'OL_ASR_SET_MIC', enabled: next })
+      .catch(() => undefined)) as AsrStartResponse | undefined;
+    if (response && !response.ok && response.message) setNotice(response.message);
+  };
+
   const changeView = (mode: ViewMode) => {
     setViewMode(mode);
     localStorage.setItem('ol-panel-view', mode);
@@ -312,7 +436,10 @@ const SidePanel = () => {
   const livePreview = partialRef.current.unitId
     ? (translatorRef.current?.translations.get(partialRef.current.unitId) ?? '')
     : '';
-  const hasContent = segments.length > 0 || !!partial;
+  const hasContent = segments.length > 0 || !!partial || !!partialMe;
+  const micStatus = micLabel(mic, micEnabled, running);
+  const micNeedsPermission = micEnabled && mic?.status === 'error' && mic.error === MIC_PERMISSION_ERROR;
+  const micProblem = micEnabled && mic?.status === 'error' && !micNeedsPermission ? mic.error : '';
 
   return (
     <div className="panel">
@@ -333,9 +460,10 @@ const SidePanel = () => {
             </button>
           )}
         </div>
-        <div className={`status${state?.status === 'error' ? 'error' : ''}`}>
+        <div className={cx('status', state?.status === 'error' && 'error')}>
           <span className={dotClass(state)} />
           <span>{statusLabel(state)}</span>
+          {micStatus && <span className="mic-status">· {micStatus}</span>}
         </div>
         <div className="tools">
           <select value={viewMode} onChange={event => changeView(event.target.value as ViewMode)} title="What to show">
@@ -349,6 +477,14 @@ const SidePanel = () => {
           <button type="button" onClick={() => stepFont(1)} title="Larger text">
             A+
           </button>
+          <button
+            type="button"
+            className={cx(micEnabled && 'on')}
+            aria-pressed={micEnabled}
+            onClick={() => void onToggleMic()}
+            title="Also transcribe my microphone as “Me”. Headphones keep the other side out of it.">
+            {micEnabled ? 'Mic: on' : 'Mic: off'}
+          </button>
           <span className="spacer" />
           <button type="button" disabled={segments.length === 0} onClick={onCopy}>
             Copy
@@ -361,6 +497,15 @@ const SidePanel = () => {
           </button>
         </div>
         {notice && <div className="notice">{notice}</div>}
+        {micNeedsPermission && (
+          <div className="notice">
+            OpenLingo has no microphone access yet.{' '}
+            <button type="button" onClick={openMicPermission}>
+              Grant access
+            </button>
+          </div>
+        )}
+        {micProblem && <div className="notice">Microphone: {micProblem}</div>}
       </div>
 
       <div className="body">
@@ -384,13 +529,14 @@ const SidePanel = () => {
             const final = translatorRef.current?.isFinal(segmentKey(segment)) ?? false;
             const showSource = viewMode !== 'translation' || !showTranslation;
             return (
-              <div className="segment" key={segment.id}>
-                <div className="time">{formatClock(segment.at)}</div>
+              <div className={cx('segment', segment.speaker === 'me' && 'me')} key={segment.id}>
+                <div className="time">
+                  {formatClock(segment.at)}
+                  {segment.speaker === 'me' && <span className="who">Me</span>}
+                </div>
                 {showSource && <div className="source">{segment.text}</div>}
                 {showTranslation && (
-                  <div className={`translation${showSource ? '' : 'solo'}${final ? '' : 'provisional'}`}>
-                    {translation}
-                  </div>
+                  <div className={cx('translation', !showSource && 'solo', !final && 'provisional')}>{translation}</div>
                 )}
               </div>
             );
@@ -399,6 +545,14 @@ const SidePanel = () => {
             <div className="segment live">
               {(viewMode !== 'translation' || !livePreview) && <div className="source">{partial}</div>}
               {wantTranslation && livePreview && <div className="translation provisional">{livePreview}</div>}
+            </div>
+          )}
+          {partialMe && (
+            <div className="segment live me">
+              <div className="time">
+                <span className="who">Me</span>
+              </div>
+              <div className="source">{partialMe}</div>
             </div>
           )}
         </div>
@@ -417,4 +571,6 @@ const SidePanel = () => {
   );
 };
 
-export default withSuspense(SidePanel, <div />);
+const isMicPermissionPage = new URLSearchParams(window.location.search).has('mic');
+
+export default withSuspense(isMicPermissionPage ? MicPermission : SidePanel, <div />);
